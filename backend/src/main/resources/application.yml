@@ -1,0 +1,62 @@
+spring:
+  application:
+    name: repositorio-videojuegos-serios
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5442/repositorio}
+    username: ${DB_USER:repositorio}
+    password: ${DB_PASSWORD:repositorio}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        jdbc:
+          time_zone: UTC
+  flyway:
+    enabled: true
+  jackson:
+    time-zone: America/Bogota
+
+server:
+  port: ${PORT:8080}
+  error:
+    include-message: always
+
+app:
+  jwt:
+    # Clave HMAC de al menos 32 caracteres. CAMBIAR en producción.
+    secreto: ${JWT_SECRETO:clave-de-desarrollo-cambiar-en-produccion-0123456789}
+    duracion-minutos: ${JWT_DURACION_MINUTOS:480}
+  admin-inicial:
+    correo: ${ADMIN_CORREO:admin@uis.edu.co}
+    contrasena: ${ADMIN_CONTRASENA:Admin123*}
+    nombre: ${ADMIN_NOMBRE:Administrador del sistema}
+  demo:
+    # Crea un videojuego, un tutor, un grupo y estudiantes de ejemplo al iniciar.
+    habilitado: ${DEMO_HABILITADO:true}
+    api-key: ${DEMO_API_KEY:demo-api-key-solo-para-desarrollo}
+    # URL de la API de un videojuego de ejemplo (simulador/api-juego.mjs). Vacío = no se crea.
+    url-api-juego: ${DEMO_URL_API_JUEGO:}
+  cifrado:
+    # Clave para cifrar las credenciales de las APIs de los videojuegos. CAMBIAR en producción.
+    clave: ${APP_CLAVE_CIFRADO:clave-de-cifrado-de-desarrollo-cambiar}
+  sincronizacion:
+    # Lectura automática de las APIs de los videojuegos según el intervalo de cada una.
+    habilitada: ${SINCRONIZACION_HABILITADA:true}
+    revision: ${SINCRONIZACION_REVISION:PT1M}
+    retraso-inicial: PT30S
+  cors:
+    origenes: ${CORS_ORIGENES:http://localhost:5180,http://localhost:8081}
+
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
+  api-docs:
+    path: /v3/api-docs
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info

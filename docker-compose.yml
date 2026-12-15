@@ -1,0 +1,67 @@
+# Prototipo web de seguimiento de videojuegos serios
+# Uso: docker compose up -d --build   →  web en http://localhost:8081
+name: repositorio-videojuegos-serios
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: repositorio
+      POSTGRES_USER: repositorio
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-repositorio}
+    volumes:
+      - datos-postgres:/var/lib/postgresql/data
+    ports:
+      - "${DB_PUERTO:-5442}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U repositorio -d repositorio"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build: ./backend
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DB_URL: jdbc:postgresql://db:5432/repositorio
+      DB_USER: repositorio
+      DB_PASSWORD: ${DB_PASSWORD:-repositorio}
+      JWT_SECRETO: ${JWT_SECRETO:-clave-de-desarrollo-cambiar-en-produccion-0123456789}
+      ADMIN_CORREO: ${ADMIN_CORREO:-admin@uis.edu.co}
+      ADMIN_CONTRASENA: ${ADMIN_CONTRASENA:-Admin123*}
+      DEMO_HABILITADO: ${DEMO_HABILITADO:-true}
+      DEMO_API_KEY: ${DEMO_API_KEY:-demo-api-key-solo-para-desarrollo}
+      CORS_ORIGENES: ${CORS_ORIGENES:-http://localhost:8081,http://localhost:5180}
+      APP_CLAVE_CIFRADO: ${APP_CLAVE_CIFRADO:-clave-de-cifrado-de-desarrollo-cambiar}
+      SINCRONIZACION_HABILITADA: ${SINCRONIZACION_HABILITADA:-true}
+      # API del videojuego de ejemplo (servicio juego-demo). Dejar vacío para no crearlo.
+      DEMO_URL_API_JUEGO: ${DEMO_URL_API_JUEGO-http://juego-demo:4000/api/v2/sessions}
+    ports:
+      # Puerto directo para que los videojuegos envíen telemetría (también disponible vía :8081/api/v1)
+      - "${BACKEND_PUERTO:-8080}:8080"
+
+  frontend:
+    build: ./frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "${WEB_PUERTO:-8081}:80"
+
+  # Videojuego de ejemplo que expone su propia API (simulador/api-juego.mjs). Solo para demostración.
+  juego-demo:
+    image: node:24-alpine
+    restart: unless-stopped
+    working_dir: /app
+    command: ["node", "api-juego.mjs", "--puerto", "4000"]
+    volumes:
+      - ./simulador:/app:ro
+    ports:
+      - "${JUEGO_DEMO_PUERTO:-4000}:4000"
+
+volumes:
+  datos-postgres:

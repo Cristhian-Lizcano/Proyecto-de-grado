@@ -1,0 +1,242 @@
+# Prototipo web de seguimiento de videojuegos serios
+
+Prototipo web orientado a servicios para la integración de videojuegos serios y la generación de informes
+configurables de seguimiento. Trabajo de grado, Escuela de Ingeniería de Sistemas e Informática, UIS
+(Grupo de Investigación SIMON).
+
+| Componente | Tecnología |
+|---|---|
+| Backend | Java 21, Spring Boot 4.2 (Web MVC, Security, Data JPA), Flyway, springdoc-openapi |
+| Base de datos | PostgreSQL 17: modelo relacional y columnas JSONB para la telemetría |
+| Frontend | React 19, Vite, Material UI, Recharts |
+| Despliegue | Docker y Docker Compose (nginx sirve el frontend y redirige `/api` al backend) |
+
+## Inicio rápido
+
+Requisito: Docker con Docker Compose.
+
+```bash
+docker compose up -d --build
+```
+
+| Servicio | URL |
+|---|---|
+| Aplicación web | http://localhost:8081 |
+| API (para videojuegos) | http://localhost:8080/api/v1/telemetria |
+| Documentación OpenAPI (Swagger) | http://localhost:8080/swagger-ui.html |
+| PostgreSQL | `localhost:5442` (usuario, contraseña y BD: `repositorio`) |
+| API de ejemplo de un videojuego | http://localhost:4000/api/v2/sessions (servicio `juego-demo`) |
+
+Usuarios de demostración, creados la primera vez que arranca con la base de datos vacía:
+
+| Rol | Correo | Contraseña |
+|---|---|---|
+| Administrador | `admin@uis.edu.co` | `Admin123*` |
+| Tutor | `tutor@uis.edu.co` | `Tutor123*` |
+
+Datos de ejemplo para los dos modos de integración:
+
+- **«Aventura de fracciones (API de ejemplo)»**: el prototipo **lee la API** que expone el juego
+  ([simulador/api-juego.mjs](simulador/api-juego.mjs), con un formato propio distinto al del prototipo) usando un
+  mapeo ya configurado. La primera lectura ocurre unos 30 s después de arrancar y luego cada 15 minutos. Su
+  grupo «Matemáticas básicas A1» tiene 4 estudiantes inscritos. Los demás códigos que juegan llegan
+  «sin asignar», para demostrar ese flujo.
+- **«Videojuego de demostración»**: el juego **envía** sus partidas con la API key
+  `demo-api-key-solo-para-desarrollo`. Su grupo tiene 6 estudiantes (códigos `2200001` a `2200006`). Para
+  cargar partidas simuladas:
+
+```bash
+node simulador/simular.mjs --partidas 60
+```
+
+> Antes de desplegar en el servidor, copie `.env.example` como `.env` y cambie las contraseñas, `JWT_SECRETO`
+> y `APP_CLAVE_CIFRADO`, y ponga `DEMO_HABILITADO=false` y `DEMO_URL_API_JUEGO=` (vacío). Si cambia
+> `APP_CLAVE_CIFRADO` después, las credenciales guardadas de las APIs de los videojuegos deben escribirse de nuevo.
+
+## Arquitectura
+
+```
+ Aplicación web React ──HTTPS/JSON (JWT)──▶ ┌──────────────── Backend Spring Boot ─────────────────┐
+                                            │ API web: administración · configuración de modelos   │
+                                            │          de informe · generación de informes         │
+ API del videojuego ◀──HTTP GET (lectura)───│ Lectura de APIs: programador + mapeo configurable    │
+ (contrato mínimo o formato propio)         │                         │                            │
+                                            │                         ▼                            │
+ Videojuego sin servidor / adaptador ──────▶│ API de recepción (X-API-Key) ─▶ Ingesta común:       │
+   (envío, p. ej. Unity)                    │   estudiante o «sin asignar» · descubre variables    │
+                                            └──────────────────────────┬────────────────────────────┘
+                                                                       ▼
+                                                PostgreSQL: modelo relacional + telemetría JSONB
+```
+
+Los dos caminos terminan en la misma **ingesta común**
+([IngestaService](backend/src/main/java/co/edu/uis/simon/repositorio/telemetria/IngestaService.java)). Esta
+guarda la partida, ubica al estudiante (o lo deja «sin asignar») y agrega al esquema del videojuego las
+variables nuevas que encuentre. Así, sin importar qué datos entregue cada videojuego, quedan disponibles para
+configurar informes.
+
+### Módulos del backend (`backend/src/main/java/co/edu/uis/simon/repositorio`)
+
+| Paquete | Responsabilidad | Casos de uso |
+|---|---|---|
+| `administracion` | Usuarios, roles, inicio de sesión (JWT) | Iniciar sesión · Gestionar usuarios · Gestionar permisos de acceso |
+| `auditoria` | Registro y consulta de acciones | Consultar auditoría de uso |
+| `videojuegos` | Videojuegos, API keys y esquema de variables | Gestionar videojuegos serios |
+| `grupos` | Grupos académicos, estudiantes y estudiantes sin asignar | Asignar estudiante pendiente a un grupo |
+| `telemetria` | Ingesta común, API de recepción, descubrimiento de variables, consulta de partidas | Enviar telemetría de partida |
+| `integracion` | Lectura de las APIs de los videojuegos: configuración, mapeo, programador, historial | Sincronizar partidas desde la API del videojuego |
+| `informes` | Modelos de informe y generador SQL | Configurar y guardar modelo · Generar y consultar informe |
+| `config`, `comun` | Seguridad, OpenAPI, datos iniciales, errores | — |
+
+Cada módulo sigue la arquitectura por capas: **Controller** (REST), **Service** (reglas de negocio,
+transacciones) y **Repository** (Spring Data JPA).
+
+### Seguridad
+
+- **Usuarios web**: `POST /api/auth/login` devuelve un JWT HS256 (8 h por defecto) con el rol (`ADMIN` o
+  `TUTOR`). Las contraseñas se guardan con BCrypt.
+- **Videojuegos que envían**: cabecera `X-API-Key`. Solo se guarda el hash SHA-256 de la clave; la clave en
+  claro se muestra una sola vez al crearla o regenerarla.
+- **APIs de los videojuegos que se leen**: la credencial (clave o token) se guarda cifrada con AES-256-GCM
+  (`APP_CLAVE_CIFRADO`) y nunca se devuelve al frontend. Solo el administrador configura las URL. Como el
+  servidor hace peticiones a esas URL, en producción conviene limitar su salida de red a los servidores de los
+  videojuegos.
+- **Autorización por datos**: el tutor solo ve sus grupos, las partidas de sus estudiantes, los videojuegos
+  asignados a sus grupos y sus propios modelos de informe.
+- **Auditoría**: inicios de sesión (incluidos los fallidos) y todas las operaciones de escritura y de
+  generación de informes quedan en `registro_auditoria`.
+
+## Modelo de datos
+
+La migración [V1__esquema_inicial.sql](backend/src/main/resources/db/migration/V1__esquema_inicial.sql)
+implementa el diagrama de clases y
+[V2__lectura_api_videojuegos.sql](backend/src/main/resources/db/migration/V2__lectura_api_videojuegos.sql)
+agrega la lectura de APIs:
+
+- **Relacional**: `usuario`, `registro_auditoria`, `videojuego`, `grupo_academico`, `estudiante`, `partida`,
+  `evento_telemetria`, `plantilla_informe`.
+- **JSONB**: `videojuego.esquema_variables`, `partida.metricas_resumen`, `evento_telemetria.datos_evento`,
+  `plantilla_informe.configuracion`, `registro_auditoria.detalles`. Tienen índices GIN.
+
+Ajustes respecto al diagrama de clases (conviene reflejarlos en el documento):
+
+1. `registro_auditoria.usuario_id` admite nulos, para registrar intentos de inicio de sesión con correos
+   inexistentes.
+2. `partida.recibida_el` guarda cuándo llegó la partida al servidor, distinto de cuándo se jugó.
+3. `plantilla_informe` tiene `creado_el` y `actualizado_el`.
+4. `estudiante` es único por `(grupo_id, codigo_estudiantil)`: el mismo estudiante puede estar en grupos de
+   periodos distintos.
+5. `estudiante.grupo_id` admite nulos: un estudiante «sin asignar» llegó desde un videojuego sin estar inscrito.
+   Sus partidas se guardan, pero no entran en los informes hasta que se asigna a un grupo. Al asignarlo a un grupo
+   donde ya existe ese código, las partidas pasan al estudiante inscrito.
+6. `partida.origen` (`PUSH` o `API`) y `partida.id_origen` (identificador de la partida en el videojuego).
+7. Clases nuevas: `FuenteApi` (`fuente_api`, 1 a 0..1 con `Videojuego`: URL, autenticación, credencial cifrada,
+   `mapeo` JSONB, intervalo, cursor de lectura incremental) y `Sincronizacion` (`sincronizacion`, 0..* por
+   fuente: historial de cada lectura con sus contadores y errores en JSONB).
+
+## Informes configurables
+
+El tutor configura un **modelo de informe** (`plantilla_informe.configuracion`) a partir del esquema de
+variables del videojuego:
+
+```json
+{
+  "fuente": "EVENTOS",
+  "tipoEvento": "respuesta",
+  "indicadores": [
+    { "agregacion": "CONTEO", "etiqueta": "Respuestas" },
+    { "campo": "datos.correcta", "agregacion": "PORCENTAJE_VERDADERO", "etiqueta": "% aciertos" },
+    { "campo": "datos.tiempoRespuesta", "agregacion": "PROMEDIO", "etiqueta": "Tiempo promedio (s)" }
+  ],
+  "agrupacion": { "tipo": "CAMPO", "campo": "datos.tema" },
+  "filtros": {
+    "grupoIds": [1], "estados": ["COMPLETADA"], "ultimosDias": 30,
+    "condiciones": [ { "campo": "datos.nivel", "operador": "MAYOR_IGUAL", "valor": "2" } ]
+  },
+  "visualizacion": "BARRAS"
+}
+```
+
+| Elemento | Opciones |
+|---|---|
+| `fuente` | `PARTIDAS` (una fila por partida) · `EVENTOS` (una fila por evento del `tipoEvento`) |
+| `campo` | `duracionSegundos` · `intento` · `metricas.<clave>` · `datos.<clave>` (solo con fuente `EVENTOS`) |
+| `agregacion` | `CONTEO`, `CONTEO_DISTINTO`, `SUMA`, `PROMEDIO`, `MINIMO`, `MAXIMO`, `PORCENTAJE_VERDADERO` |
+| `agrupacion.tipo` | `NINGUNA`, `ESTUDIANTE`, `GRUPO`, `INTENTO`, `DIA`, `SEMANA`, `MES`, `ESTADO`, `CAMPO` |
+| `operador` | `IGUAL`, `DISTINTO`, `MAYOR`, `MAYOR_IGUAL`, `MENOR`, `MENOR_IGUAL`, `CONTIENE` |
+| `visualizacion` | `TABLA`, `BARRAS`, `LINEAS`, `TORTA` |
+
+[GeneradorInforme](backend/src/main/java/co/edu/uis/simon/repositorio/informes/GeneradorInforme.java) traduce
+el modelo a una consulta SQL **parametrizada**. Las claves JSON se validan con una expresión regular y se pasan
+como parámetros, así que el texto que escribe el usuario nunca se concatena en el SQL. Al generar un informe se
+pueden cambiar los grupos y el periodo. El resultado se exporta a CSV o se imprime como PDF desde el navegador.
+
+## Integración de un videojuego
+
+Consulte la [guía de integración](docs/integracion-videojuegos.md). Resumen:
+
+1. El administrador registra el videojuego y crea un grupo con su tutor e inscritos (también desde un CSV).
+2. **Lectura de la API del videojuego (recomendado)**: en *Videojuegos → Lectura de API* indica la URL, la
+   credencial y el intervalo. Si la API sigue el **contrato mínimo** (`GET url?desde=…` responde
+   `{ "partidas": [...], "siguiente": … }`) no hay que configurar nada más. Si tiene un formato propio, se
+   indica con un **mapeo** dónde está cada dato (`data.sessions`, `player.student_code`, …). El botón
+   *Probar* muestra cómo se interpreta la respuesta antes de guardar.
+3. **Envío desde el videojuego** (juegos sin servidor o adaptadores): `POST /api/v1/telemetria/partidas` con la
+   cabecera `X-API-Key`. Para Unity hay un paquete listo:
+   [clientes/unity](clientes/unity/co.edu.uis.simon.telemetria/README.md).
+4. Las variables nuevas se agregan solas al esquema. Los estudiantes no inscritos quedan «sin asignar» hasta
+   que se asignan en *Grupos y estudiantes*.
+
+### Cambios sugeridos a los diagramas del documento
+
+- **Casos de uso**: el actor *Videojuego serio* pasa a tener dos casos: *Exponer partidas en su API* (el
+  prototipo la consulta) y *Enviar telemetría de partida*. El administrador suma *Configurar lectura de la API
+  del videojuego* y *Sincronizar partidas*. El tutor y el administrador suman *Asignar estudiante sin asignar
+  a un grupo*. El *Programador de sincronización* (tiempo) actúa como actor secundario.
+- **Arquitectura**: la flecha entre el videojuego y el backend es ahora bidireccional (lectura de su API y
+  envío a la API de recepción). Aparece el módulo *Integración (lectura de APIs)*, que llega a la ingesta común.
+- **Clases**: `FuenteApi`, `Sincronizacion` y `MapeoApi` (valor JSON), más los ajustes 5 a 7 de la lista
+  anterior.
+
+## Desarrollo local (sin Docker para el código)
+
+```bash
+# Base de datos
+docker compose up -d db
+
+# Backend (requiere JDK 21: sudo apt install openjdk-21-jdk)
+cd backend && ./mvnw spring-boot:run
+
+# Frontend (http://localhost:5180, redirige /api a :8080)
+cd frontend && npm install && npm run dev
+```
+
+Pruebas del backend: `cd backend && ./mvnw test`. Para probar la lectura de APIs fuera de Docker, ejecute
+`node simulador/api-juego.mjs` y configure la URL `http://localhost:4000/api/v2/sessions` (formato propio, cabecera
+`X-Game-Token: token-demo-juego`) o `http://localhost:4000/api/partidas` (contrato mínimo, `Bearer
+token-demo-estandar`).
+
+## Pruebas
+
+Con el prototipo en ejecución (`docker compose up -d --build`) y los datos de demostración:
+
+| Prueba | Comando | Qué verifica |
+|---|---|---|
+| Humo | `node pruebas/prueba-humo.mjs` | Que los servicios respondan y los tres módulos funcionen de punta a punta |
+| Integración | `node pruebas/prueba-integracion.mjs` | El ciclo completo de incorporar un videojuego: tutor, grupo, estudiantes, partidas, informes (con valores calculados conocidos), lectura de API, permisos y auditoría |
+| Unitarias | `.\pruebas\pruebas-unitarias.ps1` o `cd backend && ./mvnw test` | Generador de informes, mapeo de APIs, descubrimiento de variables, cifrado y API keys |
+
+La prueba de integración crea sus propios datos con nombres únicos y puede repetirse. Para volver a una base limpia:
+`docker compose down -v`.
+
+## Estructura del repositorio
+
+```
+backend/     API Spring Boot (código, migraciones Flyway, pruebas)
+frontend/    Aplicación React (Vite) y configuración de nginx
+simulador/   simular.mjs: juego que envía telemetría · api-juego.mjs: juego que expone su API (Node.js, sin dependencias)
+clientes/    Cliente Unity (paquete UPM) para enviar telemetría
+pruebas/     Pruebas de humo e integración (Node.js) y script para las unitarias
+docs/        Guía de integración para desarrolladores de videojuegos
+docker-compose.yml, .env.example
+```
