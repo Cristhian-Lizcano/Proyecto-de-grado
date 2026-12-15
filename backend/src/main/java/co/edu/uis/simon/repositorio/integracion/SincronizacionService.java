@@ -153,19 +153,7 @@ public class SincronizacionService {
     /** Consulta la primera página con la configuración indicada (sin guardar nada) y muestra cómo se interpreta. */
     public PruebaFuente probar(Integer videojuegoId, GuardarFuente d) {
         validar(d);
-        String credencial = d.credencial();
-        if (credencial == null && d.tipoAutenticacion() != FuenteApi.TipoAutenticacion.NINGUNA) {
-            // La credencial guardada solo se reutiliza contra el mismo servidor para el que se configuró:
-            // de lo contrario, «probar» con otra URL serviría para extraerla.
-            credencial = tx.execute(s -> fuentes.findByVideojuegoId(videojuegoId)
-                    .filter(f -> f.getCredencialCifrada() != null)
-                    .map(f -> {
-                        if (!GuardiaDestinos.mismoOrigen(f.getUrl(), d.url())) {
-                            throw new ReglaNegocioException("La URL apunta a otro servidor: escriba de nuevo la credencial");
-                        }
-                        return descifrar(f);
-                    }).orElse(null));
-        }
+        String credencial = credencialDePrueba(videojuegoId, d);
         MapeadorPartidas mapeador = new MapeadorPartidas(d.mapeo(), videojuegoId);
         MapeoApi m = mapeador.mapeo();
         String url = m.paginacion() == TipoPaginacion.PAGINA
@@ -188,6 +176,58 @@ public class SincronizacionService {
                     descubridor.comoEsquema(), res.siguiente() != null);
         } catch (ErrorApi e) {
             return new PruebaFuente(false, e.getMessage(), url, 0, 0, List.of(), null, null, null, false);
+        }
+    }
+
+    /** Credencial para una consulta de prueba: la escrita en el formulario o, si no se escribió, la guardada. */
+    private String credencialDePrueba(Integer videojuegoId, GuardarFuente d) {
+        if (d.credencial() != null || d.tipoAutenticacion() == FuenteApi.TipoAutenticacion.NINGUNA) {
+            return d.credencial();
+        }
+        // La credencial guardada solo se reutiliza contra el mismo servidor para el que se configuró:
+        // de lo contrario, «probar» con otra URL serviría para extraerla.
+        return tx.execute(s -> fuentes.findByVideojuegoId(videojuegoId)
+                .filter(f -> f.getCredencialCifrada() != null)
+                .map(f -> {
+                    if (!GuardiaDestinos.mismoOrigen(f.getUrl(), d.url())) {
+                        throw new ReglaNegocioException("La URL apunta a otro servidor: escriba de nuevo la credencial");
+                    }
+                    return descifrar(f);
+                }).orElse(null));
+    }
+
+    // ------------------------------------------------------------------ Detección del formato
+
+    /**
+     * Consulta la API y propone el mapeo: reconoce dónde está cada dato y devuelve los campos encontrados para
+     * elegir de una lista lo que no se reconozca. No guarda nada.
+     */
+    public DeteccionFuente detectar(Integer videojuegoId, GuardarFuente d, boolean soloCampos) {
+        validar(d);
+        Credenciales cred = new Credenciales(d.tipoAutenticacion(), d.nombreCabecera(), credencialDePrueba(videojuegoId, d));
+        String url = d.url().trim();
+        try {
+            Object cuerpo = cliente.obtener(url, cred).cuerpo();
+            var r = DetectorMapeo.detectar(cuerpo, url, soloCampos ? null : sonda -> {
+                try {
+                    return cliente.obtener(sonda, cred).cuerpo();
+                } catch (ErrorApi e) {
+                    return null;
+                }
+            });
+            boolean ok = r.partidasAnalizadas() > 0;
+            String mensaje = r.partidasAnalizadas() < 0
+                    ? "Conexión correcta, pero no se encontró una lista de partidas en la respuesta"
+                    : r.partidasAnalizadas() == 0
+                    ? "Conexión correcta, pero la API no devolvió partidas: sin datos no se puede reconocer el formato"
+                    : r.faltantes().isEmpty()
+                    ? "Se reconoció el formato a partir de " + r.partidasAnalizadas() + " partida(s). Revise la vista previa y guarde"
+                    : "Se reconoció parte del formato: elija de la lista los datos marcados";
+            return new DeteccionFuente(ok, mensaje, url, r.mapeo(), r.detectados(), r.faltantes(), r.camposRespuesta(),
+                    r.camposPartida(), r.camposEvento(), r.valoresEstado(), r.partidasAnalizadas());
+        } catch (ErrorApi e) {
+            return new DeteccionFuente(false, e.getMessage(), url, null, List.of(), List.of(), List.of(), List.of(),
+                    List.of(), List.of(), 0);
         }
     }
 

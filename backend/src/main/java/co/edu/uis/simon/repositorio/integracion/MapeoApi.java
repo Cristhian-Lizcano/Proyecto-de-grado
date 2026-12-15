@@ -28,7 +28,28 @@ public record MapeoApi(
         String parametroDesde,
         TipoPaginacion paginacion,
         String parametroPagina,
-        String rutaSiguiente) {
+        String rutaSiguiente,
+        List<MetricaAdicional> metricasAdicionales) {
+
+    /**
+     * Métrica que quien configura la API define a mano: toma el valor de {@code ruta} y lo registra con el nombre
+     * indicado. Sirve para darle un nombre claro a un dato (p. ej. {@code i_a} → «corriente») o para tomar uno que
+     * está fuera del objeto de métricas.
+     */
+    public record MetricaAdicional(String nombre, String ruta) {
+    }
+
+    public static final int MAX_METRICAS_ADICIONALES = 40;
+
+    /** Mapeo sin métricas adicionales. */
+    public MapeoApi(String rutaLista, String id, String codigoEstudiantil, String nombreEstudiante, String iniciadaEl,
+                    String finalizadaEl, String duracionSegundos, String estado, List<String> valoresAbandonada,
+                    String metricas, String eventos, String eventoTipo, String eventoOcurridoEl, String eventoDatos,
+                    String parametroDesde, TipoPaginacion paginacion, String parametroPagina, String rutaSiguiente) {
+        this(rutaLista, id, codigoEstudiantil, nombreEstudiante, iniciadaEl, finalizadaEl, duracionSegundos, estado,
+                valoresAbandonada, metricas, eventos, eventoTipo, eventoOcurridoEl, eventoDatos, parametroDesde,
+                paginacion, parametroPagina, rutaSiguiente, null);
+    }
 
     public enum TipoPaginacion {
         /** Una sola petición. */
@@ -61,7 +82,17 @@ public record MapeoApi(
                 o(eventoOcurridoEl, d.eventoOcurridoEl), o(eventoDatos, d.eventoDatos),
                 parametroDesde == null ? d.parametroDesde : parametroDesde.trim(),
                 paginacion == null ? d.paginacion : paginacion,
-                o(parametroPagina, d.parametroPagina), o(rutaSiguiente, d.rutaSiguiente));
+                o(parametroPagina, d.parametroPagina), o(rutaSiguiente, d.rutaSiguiente), adicionalesValidas());
+    }
+
+    /** Métricas adicionales completas (con nombre y ruta), sin espacios sobrantes y hasta el máximo permitido. */
+    private List<MetricaAdicional> adicionalesValidas() {
+        if (metricasAdicionales == null) return List.of();
+        return metricasAdicionales.stream()
+                .filter(a -> a != null && a.nombre() != null && !a.nombre().isBlank() && a.ruta() != null && !a.ruta().isBlank())
+                .map(a -> new MetricaAdicional(a.nombre().trim(), a.ruta().trim()))
+                .limit(MAX_METRICAS_ADICIONALES)
+                .toList();
     }
 
     private static String o(String valor, String defecto) {

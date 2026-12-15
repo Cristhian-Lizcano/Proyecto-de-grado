@@ -50,6 +50,15 @@ public class FuenteApiController {
         return servicio.probar(videojuegoId, datos);
     }
 
+    @PostMapping("/detectar")
+    @Operation(summary = "Detectar el formato de la API: propone el mapeo y lista los campos encontrados, sin guardar nada")
+    public DeteccionFuente detectar(@PathVariable Integer videojuegoId, @Valid @RequestBody GuardarFuente datos,
+                                    @io.swagger.v3.oas.annotations.Parameter(description = "Solo listar los campos: "
+                                            + "una única consulta a la API, sin averiguar el parámetro de fecha")
+                                    @RequestParam(defaultValue = "false") boolean soloCampos) {
+        return servicio.detectar(videojuegoId, datos, soloCampos);
+    }
+
     @PostMapping("/sincronizar")
     @Operation(summary = "Leer ahora las partidas nuevas de la API del videojuego")
     public SincronizacionRespuesta sincronizar(@PathVariable Integer videojuegoId) {

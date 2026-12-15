@@ -101,6 +101,22 @@ deja vacío ese campo del mapeo y se pide todo en cada lectura.
 
 ### 2.3 Mapeo para APIs con formato propio
 
+**Detección automática.** No hace falta escribir el mapeo a mano. En la pantalla «Lectura de API», el botón
+**Detectar automáticamente** consulta la API, reconoce dónde está cada dato por el nombre del campo (en español o
+inglés) y por la forma de su valor, y muestra cómo quedarían las partidas antes de guardar. También averigua la
+paginación y, probando los nombres habituales (`since`, `desde`, `from`, `after`), el parámetro para pedir solo
+las partidas nuevas.
+
+Si la API usa nombres que no se pueden reconocer (por ejemplo `f1`, `x_val`), cada casilla del mapeo ofrece la
+lista de campos encontrados, con su tipo y un valor de ejemplo, para elegir el correcto. Siempre se puede
+escribir la ruta a mano. La detección no guarda nada: solo llena el formulario.
+
+**Métricas con nombre propio.** Todas las métricas del videojuego se registran solas con el nombre que traen en la
+API. Si un dato tiene un nombre poco claro (por ejemplo `i_a`) o está fuera del objeto de métricas, en la sección
+«Métricas con nombre propio» se agrega una fila con el nombre deseado («corriente») y el campo de la API donde
+viene. Queda disponible en los informes con ese nombre. En el mapeo se guarda como
+`"metricasAdicionales": [ { "nombre": "corriente", "ruta": "i_a" } ]`.
+
 Si el juego ya tiene una API con otra forma, no hay que cambiarla. Se indica **dónde está cada dato** con rutas
 separadas por puntos. Ejemplo real: la API de ejemplo [simulador/api-juego.mjs](../simulador/api-juego.mjs).
 

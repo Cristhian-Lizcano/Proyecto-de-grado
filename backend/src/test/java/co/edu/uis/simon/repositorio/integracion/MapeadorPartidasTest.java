@@ -144,4 +144,39 @@ class MapeadorPartidasTest {
         assertEquals(2, answer.campos().size());
         assertEquals(0, d.combinar(c.esquema()).variablesNuevas());
     }
+
+    @Test
+    void metricasAdicionalesConNombrePropio() {
+        Object r = leer("""
+                [{"k": "R-1", "u": "2200001", "t0": 1793631600, "i_a": 2.5, "pts": 340,
+                  "sensor": {"v": 12, "ok": true}, "pasos": [1, 2, 3], "stats": {"score": 9}}]
+                """);
+        var adicionales = List.of(
+                new MapeoApi.MetricaAdicional("Corriente (A)", "i_a"),
+                new MapeoApi.MetricaAdicional("voltaje", "sensor.v"),
+                new MapeoApi.MetricaAdicional("pasos", "pasos"),
+                new MapeoApi.MetricaAdicional("sensor", "sensor"),
+                new MapeoApi.MetricaAdicional("no existe", "campo_ausente"),
+                new MapeoApi.MetricaAdicional("  ", "pts"));
+
+        // Con un objeto de métricas: se suman a las suyas, aunque estén fuera de él
+        var conObjeto = new MapeoApi(null, "k", "u", null, "t0", null, null, null, null, "stats", null, null, null,
+                null, null, null, null, null, adicionales);
+        var m = new MapeadorPartidas(conObjeto, 1).mapear(r).partidas().getFirst().metricas();
+        assertEquals(9, m.get("score"));
+        assertEquals(2.5, m.get("Corriente_A"));
+        assertEquals(12, m.get("voltaje"));
+        assertEquals(3, m.get("pasos_cantidad"));
+        assertEquals(true, m.get("sensor_ok"));
+        assertFalse(m.containsKey("no_existe"));
+        assertFalse(m.containsKey("pts"), "una fila sin nombre se ignora");
+
+        // Con «*»: el campo renombrado no se repite con su nombre original
+        var conTodos = new MapeoApi(null, "k", "u", null, "t0", null, null, null, null, "*", null, null, null,
+                null, null, null, null, null, adicionales);
+        m = new MapeadorPartidas(conTodos, 1).mapear(r).partidas().getFirst().metricas();
+        assertEquals(2.5, m.get("Corriente_A"));
+        assertFalse(m.containsKey("i_a"));
+        assertEquals(340, m.get("pts"));
+    }
 }

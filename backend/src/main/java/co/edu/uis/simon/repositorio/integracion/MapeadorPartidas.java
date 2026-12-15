@@ -102,9 +102,24 @@ public class MapeadorPartidas {
                 mapeo.finalizadaEl(), mapeo.duracionSegundos(), mapeo.estado(), mapeo.eventos())) {
             usadas.add(r.split("\\.")[0]);
         }
+        // Un campo de primer nivel que ya tiene nombre propio no se repite con su nombre original.
+        mapeo.metricasAdicionales().stream().map(MapeoApi.MetricaAdicional::ruta)
+                .filter(r -> !r.contains(".")).forEach(usadas::add);
         Map<String, Object> metricas = MapeoApi.TODOS.equals(mapeo.metricas())
                 ? aplanar(obj, usadas)
                 : aplanar(Rutas.obtener(obj, mapeo.metricas()), Set.of());
+        for (MapeoApi.MetricaAdicional adicional : mapeo.metricasAdicionales()) {
+            String nombre = clave(adicional.nombre());
+            Object valor = Rutas.obtener(obj, adicional.ruta());
+            if (nombre == null || valor == null) continue;
+            if (valor instanceof Number || valor instanceof Boolean || valor instanceof String) {
+                metricas.put(nombre, valor);
+            } else if (valor instanceof List<?> lista) {
+                metricas.put(clave(nombre + "_cantidad"), lista.size());
+            } else if (valor instanceof Map<?, ?>) {
+                aplanar(valor, Set.of()).forEach((k, v) -> metricas.putIfAbsent(clave(nombre + "_" + k), v));
+            }
+        }
 
         List<PartidaEntrante.Evento> eventos = new ArrayList<>();
         if (Rutas.obtener(obj, mapeo.eventos()) instanceof List<?> lista) {

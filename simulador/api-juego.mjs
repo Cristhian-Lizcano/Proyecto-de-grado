@@ -18,6 +18,13 @@
  *                         duracionSegundos, estado, metricasResumen, eventos: [{tipoEvento, ocurridoEl, datosEvento}] } ],
  *         "siguiente": "<url de la página siguiente>" | null }
  *
+ *  3. Nombres irreconocibles (para probar la detección automática cuando no puede adivinar; sin autenticación):
+ *       GET /api/raro?t_min=<ISO>&pg=<n>
+ *       { "ok": true, "res": { "lst": [ { "k", "u" (código), "nm" (nombre), "t0" y "t1" (Unix s),
+ *                                         "st" (1 = terminada, 2 = abandonada), "pts", "ok_n", "tot_n",
+ *                                         "ev": [ {c, t, x: {...}} ] } ], "pg", "pgs" } }
+ *     La detección reconoce la lista y poco más: el resto se elige de la lista de campos encontrados.
+ *
  * Las partidas son determinísticas: una cada 4 horas durante los últimos 20 días, y siguen apareciendo partidas
  * nuevas con el paso del tiempo (útil para ver la lectura incremental).
  */
@@ -109,6 +116,22 @@ function formatoPropio(p) {
   };
 }
 
+/** Mismas partidas con nombres de campo que no dicen nada: obligan a elegir cada dato a mano. */
+function formatoRaro(p) {
+  return {
+    k: `R-${String(p.n).padStart(5, '0')}`,
+    u: p.codigo,
+    nm: p.nombre,
+    t0: Math.floor(p.inicio / 1000),
+    t1: Math.floor(p.fin / 1000),
+    st: p.abandono ? 2 : 1,
+    pts: p.stats.score,
+    ok_n: p.stats['fracciones correctas'],
+    tot_n: p.stats['preguntas respondidas'],
+    ev: p.log.map((e) => ({ c: e.action, t: Math.floor(Date.parse(e.at) / 1000), x: e.details })),
+  };
+}
+
 /** UUID estable por partida (el mismo en cada consulta y tras reiniciar la API). */
 function uuid(n) {
   const h = createHash('md5').update(`aventura-fracciones-${n}`).digest('hex');
@@ -173,6 +196,18 @@ const servidor = http.createServer((req, res) => {
     });
   }
 
+  if (url.pathname === '/api/raro') {
+    const desde = fecha(url.searchParams.get('t_min'));
+    if (desde === undefined) return responder(res, 400, { error: 'bad t_min' });
+    const pagina = Math.max(1, Number(url.searchParams.get('pg') ?? 1));
+    const todas = partidasDesde(desde);
+    return responder(res, 200, {
+      ok: true,
+      res: { lst: todas.slice((pagina - 1) * POR_PAGINA, pagina * POR_PAGINA).map(formatoRaro),
+        pg: pagina, pgs: Math.ceil(todas.length / POR_PAGINA) },
+    });
+  }
+
   responder(res, 404, { error: 'Ruta no encontrada' });
 });
 
@@ -180,4 +215,5 @@ servidor.listen(PUERTO, () => {
   console.log(`API de ejemplo del videojuego en http://localhost:${PUERTO}`);
   console.log(`  Formato propio:   GET /api/v2/sessions   (X-Game-Token: ${TOKEN_PROPIO})`);
   console.log(`  Contrato mínimo:  GET /api/partidas      (Authorization: Bearer ${TOKEN_ESTANDAR})`);
+  console.log('  Nombres raros:    GET /api/raro          (sin autenticación)');
 });
