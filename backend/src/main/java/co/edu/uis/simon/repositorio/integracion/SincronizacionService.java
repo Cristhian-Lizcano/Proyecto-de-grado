@@ -47,12 +47,14 @@ public class SincronizacionService {
     private final CifradoCredenciales cifrado;
     private final AuditoriaService auditoria;
     private final TransactionTemplate tx;
+    private final GuardiaDestinos guardia;
     private final Set<Integer> enCurso = ConcurrentHashMap.newKeySet();
 
     public SincronizacionService(FuenteApiRepository fuentes, SincronizacionRepository sincronizaciones,
                                  VideojuegoRepository videojuegos, UsuarioRepository usuarios, IngestaService ingesta,
                                  ClienteApiJuegos cliente, CifradoCredenciales cifrado, AuditoriaService auditoria,
-                                 TransactionTemplate tx) {
+                                 TransactionTemplate tx, GuardiaDestinos guardia) {
+        this.guardia = guardia;
         this.fuentes = fuentes;
         this.sincronizaciones = sincronizaciones;
         this.videojuegos = videojuegos;
@@ -86,13 +88,21 @@ public class SincronizacionService {
     public FuenteRespuesta guardar(Integer videojuegoId, GuardarFuente d) {
         var videojuego = videojuegos.findById(videojuegoId)
                 .orElseThrow(() -> new RecursoNoEncontradoException("No existe el videojuego " + videojuegoId));
-        validarUrl(d.url());
+        validar(d);
         FuenteApi f = fuentes.findByVideojuegoId(videojuegoId).orElseGet(() -> {
             FuenteApi nueva = new FuenteApi();
             nueva.setVideojuego(videojuego);
             return nueva;
         });
         boolean cambiaUrl = f.getUrl() != null && !f.getUrl().equals(d.url().trim());
+        if (d.credencial() == null && f.getCredencialCifrada() != null && f.getUrl() != null
+                && !GuardiaDestinos.mismoOrigen(f.getUrl(), d.url())) {
+            // La credencial guardada es del servidor anterior: nunca se envía a otro sin que se escriba de nuevo.
+            if (d.tipoAutenticacion() != FuenteApi.TipoAutenticacion.NINGUNA) {
+                throw new ReglaNegocioException("La URL apunta a otro servidor: escriba de nuevo la credencial");
+            }
+            f.setCredencialCifrada(null);
+        }
         f.setUrl(d.url().trim());
         f.setTipoAutenticacion(d.tipoAutenticacion());
         f.setNombreCabecera(d.nombreCabecera());
@@ -142,11 +152,19 @@ public class SincronizacionService {
 
     /** Consulta la primera página con la configuración indicada (sin guardar nada) y muestra cómo se interpreta. */
     public PruebaFuente probar(Integer videojuegoId, GuardarFuente d) {
-        validarUrl(d.url());
+        validar(d);
         String credencial = d.credencial();
-        if (credencial == null) {
+        if (credencial == null && d.tipoAutenticacion() != FuenteApi.TipoAutenticacion.NINGUNA) {
+            // La credencial guardada solo se reutiliza contra el mismo servidor para el que se configuró:
+            // de lo contrario, «probar» con otra URL serviría para extraerla.
             credencial = tx.execute(s -> fuentes.findByVideojuegoId(videojuegoId)
-                    .map(f -> cifrado.descifrar(f.getCredencialCifrada())).orElse(null));
+                    .filter(f -> f.getCredencialCifrada() != null)
+                    .map(f -> {
+                        if (!GuardiaDestinos.mismoOrigen(f.getUrl(), d.url())) {
+                            throw new ReglaNegocioException("La URL apunta a otro servidor: escriba de nuevo la credencial");
+                        }
+                        return descifrar(f);
+                    }).orElse(null));
         }
         MapeadorPartidas mapeador = new MapeadorPartidas(d.mapeo(), videojuegoId);
         MapeoApi m = mapeador.mapeo();
@@ -176,7 +194,22 @@ public class SincronizacionService {
     // ------------------------------------------------------------------ Sincronización
 
     private record Configuracion(Integer fuenteId, Integer videojuegoId, String url, Credenciales credenciales,
-                                 MapeoApi mapeo, OffsetDateTime cursor) {
+                                 MapeoApi mapeo, OffsetDateTime cursor, String errorCredencial) {
+    }
+
+    /** Resultado de una lectura: sus contadores y, si corresponde avanzar, el nuevo cursor. */
+    private record Ejecucion(Sincronizacion resumen, boolean avanzarCursor, OffsetDateTime cursor) {
+    }
+
+    private static final String CREDENCIAL_ILEGIBLE = "No se pudo descifrar la credencial guardada (¿cambió "
+            + "APP_CLAVE_CIFRADO?): escríbala de nuevo en la configuración de la API";
+
+    private String descifrar(FuenteApi f) {
+        try {
+            return cifrado.descifrar(f.getCredencialCifrada());
+        } catch (IllegalStateException e) {
+            throw new ReglaNegocioException(HttpStatus.CONFLICT, CREDENCIAL_ILEGIBLE);
+        }
     }
 
     /** IDs de videojuegos cuya API está activa y le corresponde sincronizarse. */
@@ -199,9 +232,18 @@ public class SincronizacionService {
         Configuracion cfg = tx.execute(s -> {
             FuenteApi f = fuentes.findByVideojuegoId(videojuegoId)
                     .orElseThrow(() -> new RecursoNoEncontradoException("El videojuego no tiene API configurada"));
+            String credencial = null;
+            String errorCredencial = null;
+            try {
+                credencial = cifrado.descifrar(f.getCredencialCifrada());
+            } catch (IllegalStateException e) {
+                // Se registra como lectura fallida (y no como error del servidor) para que quede en el historial
+                // y el programador respete el intervalo en vez de reintentar cada minuto.
+                errorCredencial = CREDENCIAL_ILEGIBLE;
+            }
             return new Configuracion(f.getId(), videojuegoId, f.getUrl(),
-                    new Credenciales(f.getTipoAutenticacion(), f.getNombreCabecera(), cifrado.descifrar(f.getCredencialCifrada())),
-                    f.getMapeo(), f.getCursorDesde());
+                    new Credenciales(f.getTipoAutenticacion(), f.getNombreCabecera(), credencial),
+                    f.getMapeo(), f.getCursorDesde(), errorCredencial);
         });
         if (!enCurso.add(cfg.fuenteId())) {
             throw new ReglaNegocioException(HttpStatus.CONFLICT, "Ya hay una sincronización en curso para este videojuego");
@@ -215,15 +257,16 @@ public class SincronizacionService {
                 sinc.setEstado(Sincronizacion.Estado.EN_CURSO);
                 return sincronizaciones.save(sinc).getId();
             });
-            Sincronizacion resultado = ejecutar(cfg);
+            Ejecucion ejecucion = cfg.errorCredencial() != null ? fallida(cfg.errorCredencial()) : ejecutar(cfg);
+            Sincronizacion resultado = ejecucion.resumen();
             SincronizacionRespuesta r = tx.execute(s -> {
                 Sincronizacion sinc = sincronizaciones.findById(sincId).orElseThrow();
                 copiar(resultado, sinc);
                 FuenteApi f = fuentes.findById(cfg.fuenteId()).orElseThrow();
                 f.setUltimaSincronizacionEl(OffsetDateTime.now());
-                if (resultado.getEstado() != Sincronizacion.Estado.FALLIDA && cursorNuevo != null
+                if (resultado.getEstado() != Sincronizacion.Estado.FALLIDA && ejecucion.avanzarCursor()
                         && !cfg.mapeo().conDefectos().parametroDesde().isBlank()) {
-                    f.setCursorDesde(cursorNuevo.get());
+                    f.setCursorDesde(ejecucion.cursor());
                 }
                 return respuesta(sinc);
             });
@@ -237,14 +280,19 @@ public class SincronizacionService {
             return r;
         } finally {
             enCurso.remove(cfg.fuenteId());
-            cursorNuevo.remove();
         }
     }
 
-    /** Cursor calculado en la ejecución en curso (por hilo). */
-    private final ThreadLocal<OffsetDateTime> cursorNuevo = new ThreadLocal<>();
+    /** Lectura que no llegó a hacerse (p. ej. la credencial guardada no se puede descifrar). */
+    private static Ejecucion fallida(String mensaje) {
+        Sincronizacion s = new Sincronizacion();
+        s.setEstado(Sincronizacion.Estado.FALLIDA);
+        s.setMensaje(mensaje);
+        s.setDetalles(new HashMap<>(Map.of("errores", List.of(mensaje))));
+        return new Ejecucion(s, false, null);
+    }
 
-    private Sincronizacion ejecutar(Configuracion cfg) {
+    private Ejecucion ejecutar(Configuracion cfg) {
         Sincronizacion s = new Sincronizacion();
         MapeadorPartidas mapeador = new MapeadorPartidas(cfg.mapeo(), cfg.videojuegoId());
         MapeoApi m = mapeador.mapeo();
@@ -293,7 +341,8 @@ public class SincronizacionService {
             fatal = e.getMessage();
         } catch (RuntimeException e) {
             log.error("Error al sincronizar el videojuego {}", cfg.videojuegoId(), e);
-            fatal = "Error inesperado: " + e.getMessage();
+            // El detalle queda en el registro del servidor; al usuario no se le muestra el mensaje interno.
+            fatal = "Error inesperado al procesar la respuesta de la API (consulte el registro del servidor)";
         }
 
         try {
@@ -310,13 +359,13 @@ public class SincronizacionService {
         } else {
             s.setEstado(Sincronizacion.Estado.EXITOSA);
         }
-        if (fatal == null) cursorNuevo.set(maxFecha);
         s.setMensaje(fatal != null ? fatal : String.format(
                 "%d partida(s) leída(s): %d nueva(s), %d ya registrada(s), %d con error, %d de estudiantes sin asignar",
                 s.getPartidasLeidas(), s.getPartidasNuevas(), s.getPartidasExistentes(), s.getPartidasConError(),
                 s.getPartidasSinAsignar()));
         s.setDetalles(new HashMap<>(Map.of("errores", errores)));
-        return s;
+        // Con un error fatal el cursor no se toca: la próxima lectura retoma desde el mismo punto.
+        return new Ejecucion(s, fatal == null, maxFecha);
     }
 
     private static String siguienteUrl(MapeoApi m, String actual, String base, int pagina, MapeadorPartidas.Resultado res) {
@@ -329,7 +378,17 @@ public class SincronizacionService {
                     yield ClienteApiJuegos.conParametro(base, m.parametroPagina(), String.valueOf(n.intValue()));
                 }
                 if (sig instanceof String t && !t.isBlank()) {
-                    String nueva = URI.create(actual).resolve(t.trim()).toString();
+                    String nueva;
+                    try {
+                        nueva = URI.create(actual).resolve(t.trim()).toString();
+                    } catch (IllegalArgumentException e) {
+                        throw new ErrorApi("La API indicó una página siguiente con una URL inválida");
+                    }
+                    // La página siguiente la decide el servidor remoto: solo se sigue dentro del servidor
+                    // configurado, para no llevar la credencial a otro sitio ni alcanzar servicios internos.
+                    if (!GuardiaDestinos.mismoOrigen(base, nueva)) {
+                        throw new ErrorApi("La API indicó una página siguiente en otro servidor, que no se sigue por seguridad");
+                    }
                     yield nueva.equals(actual) ? null : nueva;
                 }
                 yield null;
@@ -358,14 +417,23 @@ public class SincronizacionService {
         destino.setDetalles(origen.getDetalles());
     }
 
-    private static void validarUrl(String url) {
+    /** Valida la URL (forma y destino permitido) y los datos de autenticación antes de usarlos o guardarlos. */
+    private void validar(GuardarFuente d) {
+        URI u;
         try {
-            URI u = URI.create(url.trim());
-            if (u.getHost() == null || !("http".equalsIgnoreCase(u.getScheme()) || "https".equalsIgnoreCase(u.getScheme()))) {
-                throw new IllegalArgumentException();
-            }
+            u = GuardiaDestinos.analizar(d.url());
         } catch (IllegalArgumentException e) {
-            throw new ReglaNegocioException("La URL debe ser http(s) válida, p. ej. https://juego.uis.edu.co/api/partidas");
+            throw new ReglaNegocioException(e.getMessage() + " (p. ej. https://juego.uis.edu.co/api/partidas)");
+        }
+        try {
+            guardia.comprobar(u);
+        } catch (GuardiaDestinos.DestinoBloqueado e) {
+            throw new ReglaNegocioException(e.getMessage() + ". Si es un servidor de la institución, el operador "
+                    + "puede autorizarlo en INTEGRACION_DESTINOS_PRIVADOS");
+        }
+        String problema = ClienteApiJuegos.problemaDeCredencial(d.tipoAutenticacion(), d.nombreCabecera(), d.credencial());
+        if (problema != null) {
+            throw new ReglaNegocioException(problema);
         }
     }
 

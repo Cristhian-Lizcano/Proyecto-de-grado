@@ -97,7 +97,7 @@ public class GrupoService {
             throw new ReglaNegocioException(HttpStatus.CONFLICT, "El estudiante " + codigo + " ya está en el grupo");
         }
         long recuperadas = estudiantes.findFirstByCodigoEstudiantilAndGrupoIsNull(codigo)
-                .map(p -> partidas.count((r, q, cb) -> cb.equal(r.get("estudiante").get("id"), p.getId()))).orElse(0L);
+                .map(p -> partidas.contarDeEstudianteEnVideojuego(p.getId(), g.getVideojuego().getId())).orElse(0L);
         Estudiante e = nuevoEstudiante(g, codigo, datos.nombreCompleto());
         auditoria.registrar("AGREGAR_ESTUDIANTE", "Estudiante",
                 Map.of("grupoId", grupoId, "codigoEstudiantil", codigo, "partidasRecuperadas", recuperadas));
@@ -137,22 +137,55 @@ public class GrupoService {
     }
 
     /**
-     * Inscribe un estudiante. Si ya existía "sin asignar" (sus partidas llegaron antes de inscribirlo), se adopta ese
-     * registro para conservar sus partidas, que pasan a aparecer en los informes del grupo.
+     * Inscribe un estudiante. Si ya existía "sin asignar" (sus partidas llegaron antes de inscribirlo), recupera
+     * sus partidas del videojuego del grupo, que pasan a aparecer en los informes del grupo.
      */
     private Estudiante nuevoEstudiante(GrupoAcademico g, String codigo, String nombre) {
         var pendiente = estudiantes.findFirstByCodigoEstudiantilAndGrupoIsNull(codigo);
         if (pendiente.isPresent()) {
-            Estudiante e = pendiente.get();
-            e.setGrupo(g);
-            e.setNombreCompleto(nombre.trim());
-            return e;
+            return incorporar(pendiente.get(), g, nombre);
         }
         Estudiante e = new Estudiante();
         e.setGrupo(g);
         e.setCodigoEstudiantil(codigo);
         e.setNombreCompleto(nombre.trim());
         return estudiantes.save(e);
+    }
+
+    /**
+     * Pasa al grupo las partidas que un estudiante "sin asignar" jugó en el videojuego del grupo.
+     *
+     * <p>El registro "sin asignar" es único por código y puede acumular partidas de varios videojuegos. Al grupo
+     * solo entran las de su videojuego: las demás siguen pendientes para quien administre esos otros videojuegos.
+     * Así, inscribir o asignar a alguien nunca le da al tutor partidas de un videojuego que no es el suyo.</p>
+     *
+     * @param nombre nombre a registrar, o nulo/vacío para conservar el que ya tenga
+     */
+    private Estudiante incorporar(Estudiante pendiente, GrupoAcademico g, String nombre) {
+        Integer juegoId = g.getVideojuego().getId();
+        boolean tieneDeOtros = partidas.contarDeEstudiante(pendiente.getId())
+                > partidas.contarDeEstudianteEnVideojuego(pendiente.getId(), juegoId);
+        var inscrito = estudiantes.findByGrupoIdAndCodigoEstudiantil(g.getId(), pendiente.getCodigoEstudiantil());
+        boolean conNombre = nombre != null && !nombre.isBlank();
+
+        if (inscrito.isEmpty() && !tieneDeOtros) {
+            // Caso común: todo lo que jugó es del videojuego del grupo, así que el mismo registro pasa al grupo.
+            pendiente.setGrupo(g);
+            if (conNombre) pendiente.setNombreCompleto(nombre.trim());
+            return pendiente;
+        }
+        Estudiante destino = inscrito.orElseGet(() -> {
+            Estudiante e = new Estudiante();
+            e.setGrupo(g);
+            e.setCodigoEstudiantil(pendiente.getCodigoEstudiantil());
+            e.setNombreCompleto(conNombre ? nombre.trim() : pendiente.getNombreCompleto());
+            return estudiantes.saveAndFlush(e);
+        });
+        partidas.trasladarDeVideojuego(pendiente.getId(), destino.getId(), juegoId);
+        if (!tieneDeOtros) {
+            estudiantes.delete(pendiente);
+        }
+        return destino;
     }
 
     // ------------------------------------------------------------------ Estudiantes sin asignar
@@ -169,9 +202,15 @@ public class GrupoService {
             grupos.findByTutorIdOrderByPeriodoAcademicoDescNombreAsc(actual.id())
                     .forEach(g -> juegosDelTutor.add(g.getVideojuego().getId()));
         }
+        if (!actual.esAdmin() && juegosDelTutor.isEmpty()) {
+            return List.of();
+        }
+        // El tutor solo recibe cifras de sus videojuegos: el mismo código puede tener partidas de otros.
         Map<Integer, Object[]> resumen = new java.util.HashMap<>();
-        partidas.resumenSinAsignar().forEach(f -> resumen.put(((Number) f[0]).intValue(), f));
+        (actual.esAdmin() ? partidas.resumenSinAsignar() : partidas.resumenSinAsignarDeVideojuegos(juegosDelTutor))
+                .forEach(f -> resumen.put(((Number) f[0]).intValue(), f));
         return estudiantes.findByGrupoIsNullOrderByCodigoEstudiantilAsc().stream()
+                .filter(e -> actual.esAdmin() || resumen.containsKey(e.getId()))
                 .map(e -> {
                     Object[] f = resumen.get(e.getId());
                     List<Integer> ids = f == null || f[5] == null ? List.of()
@@ -195,34 +234,35 @@ public class GrupoService {
     }
 
     /**
-     * Asigna un estudiante "sin asignar" a un grupo. Si el grupo ya tiene un estudiante con ese código, se unen:
-     * las partidas pasan al estudiante inscrito y se elimina el registro pendiente.
+     * Asigna un estudiante "sin asignar" a un grupo: sus partidas del videojuego del grupo pasan al grupo. Si el
+     * grupo ya tiene un estudiante con ese código, se unen con él. Las partidas de otros videojuegos no se mueven.
      */
     @Transactional
     public EstudianteRespuesta asignar(Integer estudianteId, AsignarEstudiante datos) {
+        // El grupo se valida primero: quien no tiene acceso a él no llega a saber nada del estudiante.
+        GrupoAcademico g = obtenerConAcceso(datos.grupoId());
         Estudiante e = estudiantes.findById(estudianteId)
                 .orElseThrow(() -> new RecursoNoEncontradoException("No existe el estudiante " + estudianteId));
+        long delJuego = partidas.contarDeEstudianteEnVideojuego(e.getId(), g.getVideojuego().getId());
+        long total = partidas.contarDeEstudiante(e.getId());
+        UsuarioActual actual = UsuarioActual.obtener();
+        if (!actual.esAdmin() && (e.getGrupo() != null || delJuego == 0)) {
+            // Para el tutor, un estudiante que no jugó el videojuego de su grupo no existe: no lo ve en la lista
+            // de pendientes, así que tampoco puede asignarlo adivinando su identificador.
+            throw new RecursoNoEncontradoException("No existe el estudiante " + estudianteId);
+        }
         if (e.getGrupo() != null) {
             throw new ReglaNegocioException(HttpStatus.CONFLICT, "El estudiante ya pertenece a un grupo");
         }
-        GrupoAcademico g = obtenerConAcceso(datos.grupoId());
-        long cantidad = partidas.count((r, q, cb) -> cb.equal(r.get("estudiante").get("id"), e.getId()));
-        var inscrito = estudiantes.findByGrupoIdOrderByNombreCompletoAsc(g.getId()).stream()
-                .filter(x -> x.getCodigoEstudiantil().equals(e.getCodigoEstudiantil())).findFirst();
-        Estudiante resultado;
-        if (inscrito.isPresent()) {
-            partidas.trasladar(e.getId(), inscrito.get().getId());
-            estudiantes.deleteById(e.getId());
-            resultado = inscrito.get();
-        } else {
-            e.setGrupo(g);
-            if (datos.nombreCompleto() != null && !datos.nombreCompleto().isBlank()) {
-                e.setNombreCompleto(datos.nombreCompleto().trim());
-            }
-            resultado = e;
+        if (delJuego == 0 && total > 0) {
+            throw new ReglaNegocioException(HttpStatus.CONFLICT,
+                    "El estudiante no tiene partidas del videojuego de este grupo: asígnelo a un grupo del videojuego que jugó");
         }
-        auditoria.registrar("ASIGNAR_ESTUDIANTE", "Estudiante", Map.of("codigoEstudiantil", e.getCodigoEstudiantil(),
-                "grupoId", g.getId(), "partidas", cantidad, "unido", inscrito.isPresent()));
+        String codigo = e.getCodigoEstudiantil();
+        boolean unido = estudiantes.existsByGrupoIdAndCodigoEstudiantil(g.getId(), codigo);
+        Estudiante resultado = incorporar(e, g, datos.nombreCompleto());
+        auditoria.registrar("ASIGNAR_ESTUDIANTE", "Estudiante", Map.of("codigoEstudiantil", codigo,
+                "grupoId", g.getId(), "partidas", delJuego, "unido", unido, "partidasDeOtrosVideojuegos", total - delJuego));
         return EstudianteRespuesta.de(resultado);
     }
 

@@ -3,7 +3,12 @@
 // Recorre los tres módulos: administración, integración (envío y lectura de API) e informes.
 //
 // Uso: node pruebas/prueba-humo.mjs [--url http://localhost:8080] [--web http://localhost:8081]
-// Requiere Node.js 18+. No tiene dependencias. Usa los usuarios y la API key de demostración.
+// Requiere Node.js 18+. No tiene dependencias. Usa los usuarios y la API key de demostración, que lee del
+// archivo .env (generado con: node preparar-entorno.mjs --demo).
+
+import { cargarEntorno, requerida } from './entorno.mjs'
+
+cargarEntorno()
 
 const arg = (n, d) => {
   const i = process.argv.indexOf(`--${n}`)
@@ -11,9 +16,9 @@ const arg = (n, d) => {
 }
 const API = arg('url', 'http://localhost:8080')
 const WEB = arg('web', 'http://localhost:8081')
-const ADMIN = { correo: process.env.ADMIN_CORREO ?? 'admin@uis.edu.co', contrasena: process.env.ADMIN_CONTRASENA ?? 'Admin123*' }
-const TUTOR = { correo: process.env.TUTOR_CORREO ?? 'tutor@uis.edu.co', contrasena: process.env.TUTOR_CONTRASENA ?? 'Tutor123*' }
-const API_KEY = process.env.API_KEY ?? 'demo-api-key-solo-para-desarrollo'
+const ADMIN = { correo: process.env.ADMIN_CORREO ?? 'admin@uis.edu.co', contrasena: requerida('ADMIN_CONTRASENA') }
+const TUTOR = { correo: process.env.TUTOR_CORREO ?? 'tutor@uis.edu.co', contrasena: requerida('TUTOR_CONTRASENA', 'DEMO_TUTOR_CONTRASENA') }
+const API_KEY = requerida('API_KEY', 'DEMO_API_KEY')
 
 let ok = 0
 const fallos = []

@@ -1,6 +1,14 @@
 # Prototipo web de seguimiento de videojuegos serios
-# Uso: docker compose up -d --build   →  web en http://localhost:8081
+# Uso:  node preparar-entorno.mjs   (una vez: genera .env con secretos aleatorios)
+#       docker compose up -d --build   →  web en http://localhost:8081
+# Los secretos no tienen valor por defecto: sin .env, compose se detiene y dice cuál falta.
 name: repositorio-videojuegos-serios
+
+x-registros: &registros
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
 
 services:
   db:
@@ -9,16 +17,18 @@ services:
     environment:
       POSTGRES_DB: repositorio
       POSTGRES_USER: repositorio
-      POSTGRES_PASSWORD: ${DB_PASSWORD:-repositorio}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Falta DB_PASSWORD. Ejecute - node preparar-entorno.mjs}
     volumes:
       - datos-postgres:/var/lib/postgresql/data
     ports:
-      - "${DB_PUERTO:-5442}:5432"
+      # Solo desde este equipo (desarrollo y copias de seguridad). El backend la alcanza por la red interna.
+      - "127.0.0.1:${DB_PUERTO:-5442}:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U repositorio -d repositorio"]
       interval: 5s
       timeout: 5s
       retries: 10
+    logging: *registros
 
   backend:
     build: ./backend
@@ -29,31 +39,54 @@ services:
     environment:
       DB_URL: jdbc:postgresql://db:5432/repositorio
       DB_USER: repositorio
-      DB_PASSWORD: ${DB_PASSWORD:-repositorio}
-      JWT_SECRETO: ${JWT_SECRETO:-clave-de-desarrollo-cambiar-en-produccion-0123456789}
+      DB_PASSWORD: ${DB_PASSWORD:?Falta DB_PASSWORD. Ejecute - node preparar-entorno.mjs}
+      JWT_SECRETO: ${JWT_SECRETO:?Falta JWT_SECRETO. Ejecute - node preparar-entorno.mjs}
+      APP_CLAVE_CIFRADO: ${APP_CLAVE_CIFRADO:?Falta APP_CLAVE_CIFRADO. Ejecute - node preparar-entorno.mjs}
       ADMIN_CORREO: ${ADMIN_CORREO:-admin@uis.edu.co}
-      ADMIN_CONTRASENA: ${ADMIN_CONTRASENA:-Admin123*}
-      DEMO_HABILITADO: ${DEMO_HABILITADO:-true}
-      DEMO_API_KEY: ${DEMO_API_KEY:-demo-api-key-solo-para-desarrollo}
+      # Solo se usa para crear el administrador la primera vez (base de datos vacía).
+      ADMIN_CONTRASENA: ${ADMIN_CONTRASENA:-}
+      DEMO_HABILITADO: ${DEMO_HABILITADO:-false}
+      DEMO_API_KEY: ${DEMO_API_KEY:-}
+      DEMO_TUTOR_CONTRASENA: ${DEMO_TUTOR_CONTRASENA:-}
+      DEMO_URL_API_JUEGO: ${DEMO_URL_API_JUEGO:-}
       CORS_ORIGENES: ${CORS_ORIGENES:-http://localhost:8081,http://localhost:5180}
-      APP_CLAVE_CIFRADO: ${APP_CLAVE_CIFRADO:-clave-de-cifrado-de-desarrollo-cambiar}
       SINCRONIZACION_HABILITADA: ${SINCRONIZACION_HABILITADA:-true}
-      # API del videojuego de ejemplo (servicio juego-demo). Dejar vacío para no crearlo.
-      DEMO_URL_API_JUEGO: ${DEMO_URL_API_JUEGO-http://juego-demo:4000/api/v2/sessions}
+      # Servidores internos que se permite leer (nombres, IP o rangos CIDR). Vacío: solo direcciones públicas.
+      INTEGRACION_DESTINOS_PRIVADOS: ${INTEGRACION_DESTINOS_PRIVADOS:-}
+      SWAGGER_HABILITADO: ${SWAGGER_HABILITADO:-true}
+      # Inicios de sesión fallidos permitidos antes del bloqueo temporal
+      LOGIN_VENTANA: ${LOGIN_VENTANA:-PT15M}
+      LOGIN_MAX_FALLOS_CUENTA_IP: ${LOGIN_MAX_FALLOS_CUENTA_IP:-5}
+      LOGIN_MAX_FALLOS_IP: ${LOGIN_MAX_FALLOS_IP:-30}
+      LOGIN_MAX_FALLOS_CUENTA: ${LOGIN_MAX_FALLOS_CUENTA:-20}
     ports:
-      # Puerto directo para que los videojuegos envíen telemetría (también disponible vía :8081/api/v1)
-      - "${BACKEND_PUERTO:-8080}:8080"
+      # Acceso directo solo desde este equipo (pruebas y Swagger). Los videojuegos y los navegadores entran
+      # por el servidor web (:8081/api/...), que aplica los límites de tamaño y las cabeceras de seguridad.
+      - "${BACKEND_BIND:-127.0.0.1}:${BACKEND_PUERTO:-8080}:8080"
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /actuator/health HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q '\"UP\"' <&3"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 40s
+    logging: *registros
 
   frontend:
     build: ./frontend
     restart: unless-stopped
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
+    environment:
+      PROXY_CONFIABLE: ${PROXY_CONFIABLE:-127.0.0.1}
     ports:
-      - "${WEB_PUERTO:-8081}:80"
+      - "${WEB_BIND:-0.0.0.0}:${WEB_PUERTO:-8081}:80"
+    logging: *registros
 
-  # Videojuego de ejemplo que expone su propia API (simulador/api-juego.mjs). Solo para demostración.
+  # Videojuego de ejemplo que expone su propia API (simulador/api-juego.mjs). Solo para demostración:
+  # arranca únicamente con el perfil «demo» (COMPOSE_PROFILES=demo en .env).
   juego-demo:
+    profiles: ["demo"]
     image: node:24-alpine
     restart: unless-stopped
     working_dir: /app
@@ -61,7 +94,8 @@ services:
     volumes:
       - ./simulador:/app:ro
     ports:
-      - "${JUEGO_DEMO_PUERTO:-4000}:4000"
+      - "127.0.0.1:${JUEGO_DEMO_PUERTO:-4000}:4000"
+    logging: *registros
 
 volumes:
   datos-postgres:

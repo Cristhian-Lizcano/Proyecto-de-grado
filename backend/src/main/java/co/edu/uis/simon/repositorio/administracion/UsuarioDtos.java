@@ -40,7 +40,8 @@ public final class UsuarioDtos {
             @NotBlank @Size(min = 8, max = 72, message = "debe tener entre 8 y 72 caracteres") String contrasena) {
     }
 
-    public record SolicitudLogin(@NotBlank String correo, @NotBlank String contrasena) {
+    public record SolicitudLogin(@NotBlank @Size(max = 150) String correo,
+                                 @NotBlank @Size(max = 72) String contrasena) {
     }
 
     public record RespuestaLogin(String token, long expiraEnSegundos, UsuarioRespuesta usuario) {

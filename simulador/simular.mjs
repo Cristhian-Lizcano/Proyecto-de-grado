@@ -8,6 +8,10 @@
 //
 // Requiere Node.js 18+ (usa fetch y crypto.randomUUID nativos). No tiene dependencias.
 
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
 const args = Object.fromEntries(
   process.argv.slice(2).reduce((acc, a, i, arr) => {
     if (a.startsWith('--')) acc.push([a.slice(2), arr[i + 1]?.startsWith('--') ? 'true' : arr[i + 1]])
@@ -15,8 +19,23 @@ const args = Object.fromEntries(
   }, []),
 )
 
+// La API key de demostración se toma del .env de la raíz (DEMO_API_KEY) si no se indica otra.
+function claveDelEnv() {
+  try {
+    const ruta = join(dirname(fileURLToPath(import.meta.url)), '..', '.env')
+    return readFileSync(ruta, 'utf8').match(/^DEMO_API_KEY=(.+)$/m)?.[1]?.trim()
+  } catch {
+    return undefined
+  }
+}
+
 const URL_BASE = args.url ?? process.env.API_URL ?? 'http://localhost:8080'
-const API_KEY = args['api-key'] ?? process.env.API_KEY ?? 'demo-api-key-solo-para-desarrollo'
+const API_KEY = args['api-key'] ?? process.env.API_KEY ?? process.env.DEMO_API_KEY ?? claveDelEnv()
+if (!API_KEY) {
+  console.error('Falta la API key del videojuego: use --api-key KEY, la variable API_KEY, o genere el entorno de '
+    + 'demostración con «node preparar-entorno.mjs --demo».')
+  process.exit(2)
+}
 const PARTIDAS = Number(args.partidas ?? 40)
 const DIAS = Number(args.dias ?? 21)
 const CODIGOS = (args.codigos ?? '2200001,2200002,2200003,2200004,2200005,2200006').split(',')

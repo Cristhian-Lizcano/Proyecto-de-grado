@@ -49,7 +49,10 @@ public class PartidaConsultaService {
             if (!actual.esAdmin()) {
                 // El tutor ve las partidas de sus grupos y las de estudiantes «sin asignar» de sus videojuegos,
                 // que son las mismas que puede asignar desde «Grupos y estudiantes».
-                Predicate deSusGrupos = cb.equal(grupo.get("tutor").get("id"), actual.id());
+                // De sus grupos solo cuentan las partidas del videojuego del grupo: un estudiante inscrito pudo
+                // jugar también videojuegos de otros tutores.
+                Predicate deSusGrupos = cb.and(cb.equal(grupo.get("tutor").get("id"), actual.id()),
+                        cb.equal(grupo.get("videojuego").get("id"), root.get("videojuego").get("id")));
                 Predicate pendientes = juegosDelTutor.isEmpty() ? cb.disjunction()
                         : cb.and(cb.isNull(estudiante.get("grupo")), root.get("videojuego").get("id").in(juegosDelTutor));
                 p.add(cb.or(deSusGrupos, pendientes));
@@ -75,7 +78,8 @@ public class PartidaConsultaService {
         UsuarioActual actual = UsuarioActual.obtener();
         var grupoPartida = p.getEstudiante().getGrupo();
         boolean permitida = actual.esAdmin()
-                || (grupoPartida != null && grupoPartida.getTutor().getId().equals(actual.id()))
+                || (grupoPartida != null && grupoPartida.getTutor().getId().equals(actual.id())
+                        && grupoPartida.getVideojuego().getId().equals(p.getVideojuego().getId()))
                 || (grupoPartida == null && videojuegosDelTutor(actual.id()).contains(p.getVideojuego().getId()));
         if (!permitida) {
             throw new ReglaNegocioException(HttpStatus.FORBIDDEN, "La partida no pertenece a sus grupos");

@@ -39,6 +39,18 @@ En *Videojuegos serios → Lectura de API* el administrador indica:
 El botón **Probar conexión y mapeo** consulta la primera página sin guardar nada. Muestra la primera partida tal
 como la entrega la API, cómo la interpreta el prototipo y qué variables se detectarían.
 
+Reglas de seguridad que debe cumplir la API (protegen al prototipo de ser usado para alcanzar su red interna):
+
+- **Dirección pública.** Solo se leen servidores con dirección pública de Internet. Si la API está en la red
+  interna de la institución (direcciones `10.x`, `172.16–31.x`, `192.168.x`, `localhost`…), quien opera el
+  prototipo debe autorizarla en la variable `INTEGRACION_DESTINOS_PRIVADOS` (nombre del servidor, IP o rango).
+- **Sin redirecciones.** Si la API responde con una redirección (3xx) no se sigue: configure la URL definitiva.
+- **Paginación en el mismo servidor.** La URL de `siguiente` debe apuntar al mismo esquema, servidor y puerto
+  que la URL configurada.
+- **Credencial ligada al servidor.** Si se cambia la URL a otro servidor hay que escribir de nuevo la credencial.
+- La URL no admite usuario y contraseña incrustados (`https://usuario:clave@…`), cada respuesta puede pesar
+  hasta 20 MB y debe llegar en menos de 60 segundos.
+
 ### 2.2 Contrato mínimo recomendado
 
 Si la API del juego sigue este contrato, no hace falta configurar el mapeo:
@@ -138,6 +150,11 @@ Límites por lectura: 100 páginas, 10 000 partidas y 20 MB por respuesta. Tiemp
 
 En *Videojuegos serios → API key* se genera la clave. Se muestra **una sola vez** y el prototipo guarda solo su
 hash SHA-256. Guárdela de forma segura (no la publique en un repositorio).
+
+Las peticiones se envían a la **dirección pública de la aplicación web** (la misma que abren los tutores, por
+ejemplo `https://seguimiento.ejemplo.edu.co/api/v1/telemetria/...`). El puerto directo del backend (`8080`) solo
+se publica en el propio servidor, para pruebas. Use siempre `https` en producción: la API key viaja en cada
+petición.
 
 ### 3.2 Verificar la conexión
 

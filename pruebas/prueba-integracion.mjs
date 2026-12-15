@@ -8,7 +8,12 @@
 //   → se regenera la API key → se configura y lee la API del juego → se retiran permisos
 //
 // Uso: node pruebas/prueba-integracion.mjs [--url http://localhost:8080] [--url-juego http://juego-demo:4000]
-// Requiere Node.js 18+ y el prototipo en ejecución con los datos de demostración.
+// Requiere Node.js 18+ y el prototipo en ejecución con los datos de demostración
+// (node preparar-entorno.mjs --demo). Las credenciales se leen del archivo .env.
+
+import { cargarEntorno, requerida } from './entorno.mjs'
+
+cargarEntorno()
 
 const arg = (n, d) => {
   const i = process.argv.indexOf(`--${n}`)
@@ -17,8 +22,8 @@ const arg = (n, d) => {
 const API = arg('url', 'http://localhost:8080')
 // URL del juego de ejemplo tal como la ve el backend (dentro de la red de Docker).
 const URL_JUEGO = arg('url-juego', 'http://juego-demo:4000')
-const ADMIN = { correo: process.env.ADMIN_CORREO ?? 'admin@uis.edu.co', contrasena: process.env.ADMIN_CONTRASENA ?? 'Admin123*' }
-const TUTOR_DEMO = { correo: process.env.TUTOR_CORREO ?? 'tutor@uis.edu.co', contrasena: process.env.TUTOR_CONTRASENA ?? 'Tutor123*' }
+const ADMIN = { correo: process.env.ADMIN_CORREO ?? 'admin@uis.edu.co', contrasena: requerida('ADMIN_CONTRASENA') }
+const TUTOR_DEMO = { correo: process.env.TUTOR_CORREO ?? 'tutor@uis.edu.co', contrasena: requerida('TUTOR_CONTRASENA', 'DEMO_TUTOR_CONTRASENA') }
 
 const sello = Date.now().toString(36)
 let ok = 0
@@ -349,7 +354,69 @@ async function main() {
   r = await pedir('GET', `/api/partidas?videojuegoId=${idJuego}`, { token: admin })
   comprobar('las partidas leídas se conservan', exito(r) && total(r.json) === 5 + leidas, corto(r))
 
-  console.log('\n10. Permisos de acceso y auditoría')
+  console.log('\n10. Seguridad: destinos de la lectura de API y aislamiento entre videojuegos')
+  const probarUrl = (url, extra = {}) => pedir('POST', `/api/videojuegos/${idJuego}/fuente-api/probar`,
+    { token: admin, cuerpo: { url, tipoAutenticacion: 'NINGUNA', intervaloMinutos: 60, activa: false, ...extra } })
+  for (const url of ['http://127.0.0.1:8080/actuator/health', 'http://localhost:8080/actuator/health',
+    'http://[::1]:8080/actuator/health', 'http://169.254.169.254/latest/meta-data/', 'http://10.0.0.1/']) {
+    r = await probarUrl(url)
+    comprobar(`no se puede leer una dirección interna (${new URL(url).host}) → 400`, r.estado === 400 && /interna|reservada/.test(r.texto), corto(r))
+  }
+  r = await probarUrl('http://db:5432/')
+  comprobar('la base de datos no es alcanzable desde la lectura de API', r.estado === 400 || r.json?.ok === false, corto(r))
+  r = await probarUrl('https://usuario:clave@juego.uis.edu.co/api')
+  comprobar('URL con usuario y contraseña incrustados → 400', r.estado === 400, corto(r))
+  r = await probarUrl(`${URL_JUEGO}/api/partidas`, { tipoAutenticacion: 'CABECERA', nombreCabecera: 'Host', credencial: 'x' })
+  comprobar('cabecera reservada para la credencial → 400', r.estado === 400, corto(r))
+  r = await probarUrl(`${URL_JUEGO}/api/partidas`, { tipoAutenticacion: 'BEARER', credencial: 'x\r\nX-Otra: 1' })
+  comprobar('credencial con saltos de línea → 400', r.estado === 400, corto(r))
+  r = await pedir('PUT', `/api/videojuegos/${idJuego}/fuente-api`, { token: admin, cuerpo: fuente })
+  comprobar('se guarda de nuevo la API con su credencial', exito(r) && r.json?.credencialConfigurada === true, corto(r))
+  r = await probarUrl('https://otro-servidor.invalid/api', { tipoAutenticacion: 'BEARER', credencial: null })
+  comprobar('probar otro servidor no reutiliza la credencial guardada → 400', r.estado === 400 && r.texto.includes('otro servidor'), corto(r))
+  r = await pedir('PUT', `/api/videojuegos/${idJuego}/fuente-api`, { token: admin, cuerpo: { ...fuente, url: 'https://otro-servidor.invalid/api', credencial: null } })
+  comprobar('cambiar de servidor exige escribir de nuevo la credencial → 400', r.estado === 400, corto(r))
+  r = await pedir('DELETE', `/api/videojuegos/${idJuego}/fuente-api`, { token: admin })
+  comprobar('se quita la API configurada', r.estado === 204, corto(r))
+
+  r = await pedir('POST', '/api/videojuegos', { token: admin, cuerpo: { ...datosJuego, nombre: `Otro videojuego de prueba ${sello}` } })
+  comprobar('registrar un segundo videojuego (de otro tutor)', r.estado === 201 && !!r.json?.apiKey, corto(r))
+  const idOtroJuego = r.json?.videojuego?.id
+  const apiKeyOtro = r.json?.apiKey
+  const soloOtro = c(7)
+  const enAmbos = c(8)
+  const partidaAjena = partida(soloOtro, { puntaje: 55, nombre: 'Jugador del otro videojuego' })
+  const partidaAjenaDeAmbos = partida(enAmbos, { puntaje: 65 })
+  r = await pedir('POST', '/api/v1/telemetria/partidas', { apiKey: apiKeyOtro, cuerpo: partidaAjena })
+  const r2 = await pedir('POST', '/api/v1/telemetria/partidas', { apiKey: apiKeyOtro, cuerpo: partidaAjenaDeAmbos })
+  const r3 = await pedir('POST', '/api/v1/telemetria/partidas', { apiKey, cuerpo: partida(enAmbos, { puntaje: 75 }) })
+  comprobar('llegan partidas sin asignar a los dos videojuegos', [r, r2, r3].every((x) => exito(x) && x.json?.estudianteSinAsignar === true), corto(r))
+  r = await pedir('GET', '/api/grupos/estudiantes-sin-asignar', { token: admin })
+  const idSoloOtro = lista(r.json).find((e) => e.codigoEstudiantil === soloOtro)?.id
+  const pendienteAmbos = lista(r.json).find((e) => e.codigoEstudiantil === enAmbos)
+  comprobar('el administrador ve a ambos pendientes con todas sus partidas', !!idSoloOtro && pendienteAmbos?.cantidadPartidas === 2, corto(r))
+  r = await pedir('GET', '/api/grupos/estudiantes-sin-asignar', { token: tutor })
+  const vistoPorTutor = lista(r.json).find((e) => e.codigoEstudiantil === enAmbos)
+  comprobar('el tutor no ve al pendiente que solo jugó otro videojuego', exito(r) && !lista(r.json).some((e) => e.codigoEstudiantil === soloOtro), corto(r))
+  comprobar('del que jugó ambos, el tutor solo ve la partida de su videojuego',
+    vistoPorTutor?.cantidadPartidas === 1 && vistoPorTutor.videojuegoIds?.length === 1 && vistoPorTutor.videojuegoIds[0] === idJuego, JSON.stringify(vistoPorTutor))
+  r = await pedir('PUT', `/api/grupos/estudiantes-sin-asignar/${idSoloOtro}`, { token: tutor, cuerpo: { grupoId: idGrupo } })
+  comprobar('el tutor no puede asignarse a un estudiante de otro videojuego → 404', r.estado === 404, corto(r))
+  r = await pedir('PUT', `/api/grupos/estudiantes-sin-asignar/${idSoloOtro}`, { token: admin, cuerpo: { grupoId: idGrupo } })
+  comprobar('ni el administrador lo asigna a un grupo de un videojuego que no jugó → 409', r.estado === 409, corto(r))
+  r = await pedir('PUT', `/api/grupos/estudiantes-sin-asignar/${pendienteAmbos?.id}`, { token: tutor, cuerpo: { grupoId: idGrupo, nombreCompleto: 'Estudiante Ocho' } })
+  comprobar('el tutor asigna al que jugó su videojuego', exito(r) && r.json?.grupoId === idGrupo, corto(r))
+  r = await pedir('GET', `/api/partidas?codigoEstudiantil=${enAmbos}`, { token: tutor })
+  comprobar('tras asignarlo, el tutor solo ve su partida de su videojuego', exito(r) && total(r.json) === 1 && lista(r.json)[0].videojuegoId === idJuego, corto(r))
+  r = await pedir('GET', `/api/partidas/${partidaAjenaDeAmbos.partidaId}`, { token: tutor })
+  comprobar('y no puede abrir la partida del otro videojuego → 403', r.estado === 403, corto(r))
+  r = await pedir('GET', '/api/grupos/estudiantes-sin-asignar', { token: admin })
+  const restante = lista(r.json).find((e) => e.codigoEstudiantil === enAmbos)
+  comprobar('la partida del otro videojuego sigue pendiente', restante?.cantidadPartidas === 1 && restante.videojuegoIds?.[0] === idOtroJuego, JSON.stringify(restante))
+  r = await pedir('GET', `/api/grupos/${idGrupo}/estudiantes`, { token: tutor })
+  comprobar('el grupo tiene una sola vez al estudiante asignado', exito(r) && lista(r.json).filter((e) => e.codigoEstudiantil === enAmbos).length === 1, corto(r))
+
+  console.log('\n11. Permisos de acceso y auditoría')
   r = await pedir('PUT', `/api/usuarios/${usuarioAdmin?.id}/permisos`, { token: admin, cuerpo: { rol: 'ADMIN', activo: false } })
   comprobar('el administrador no puede desactivarse a sí mismo → 400', r.estado === 400, corto(r))
   r = await pedir('PUT', `/api/usuarios/${idTutor}/contrasena`, { token: tutor, cuerpo: { contrasena: 'OtraClave-12345' } })
@@ -370,6 +437,17 @@ async function main() {
   console.log(`        ${[...acciones].join(', ')}`)
   r = await pedir('GET', '/api/auditoria', { token: tutorDemo })
   comprobar('un tutor no consulta la auditoría → 403', r.estado === 403, corto(r))
+
+  console.log('\n12. Límite de intentos de inicio de sesión')
+  const fantasma = { correo: `nadie-${sello}@uis.edu.co`, contrasena: 'no-es-la-clave' }
+  const intentos = []
+  for (let i = 0; i < 5; i++) intentos.push((await entrar(fantasma)).r.estado)
+  comprobar('los primeros intentos fallidos responden 401', intentos.every((e) => e === 401), intentos.join(','))
+  r = (await entrar(fantasma)).r
+  comprobar('al sexto intento la cuenta queda bloqueada temporalmente → 429', r.estado === 429 && /Intente de nuevo/.test(r.texto), corto(r))
+  comprobar('el bloqueo no afecta a las demás cuentas', exito((await entrar(ADMIN)).r))
+  r = await pedir('GET', '/api/auditoria?accion=LOGIN_BLOQUEADO&tamano=5', { token: admin })
+  comprobar('el bloqueo queda en la auditoría con la dirección de origen', exito(r) && lista(r.json).some((a) => a.detalles?.correo === fantasma.correo && !!a.detalles?.ip), corto(r))
 
   console.log(`\nResultado: ${ok} correctas, ${fallos.length} con fallas`)
   if (fallos.length) {

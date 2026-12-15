@@ -1,0 +1,39 @@
+# HTTPS con certificado automático (Let's Encrypt) mediante Caddy.
+#
+# Requisitos: un nombre de dominio que apunte a este servidor y los puertos 80 y 443 abiertos.
+# En .env:  DOMINIO=seguimiento.ejemplo.edu.co   y   CORS_ORIGENES=https://seguimiento.ejemplo.edu.co
+# Uso:      docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d --build
+#
+# Caddy queda como único punto de entrada; el servidor web interno deja de publicarse hacia fuera.
+services:
+  frontend:
+    environment:
+      # Caddy es el único que llega a nginx: se confía en la dirección de cliente que informa.
+      PROXY_CONFIABLE: 0.0.0.0/0
+    ports: !override
+      - "127.0.0.1:${WEB_PUERTO:-8081}:80"
+
+  tls:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - frontend
+    environment:
+      DOMINIO: ${DOMINIO:?Falta DOMINIO en .env (p. ej. seguimiento.ejemplo.edu.co)}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - datos-caddy:/data
+      - config-caddy:/config
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  datos-caddy:
+  config-caddy:

@@ -10,10 +10,34 @@ public interface PartidaRepository extends JpaRepository<Partida, UUID>, JpaSpec
     @Query("select count(e) from EventoTelemetria e where e.partida.id = :partidaId")
     long contarEventos(UUID partidaId);
 
-    /** Traslada las partidas de un estudiante a otro (al unir un estudiante "sin asignar" con uno inscrito). */
-    @org.springframework.data.jpa.repository.Modifying(flushAutomatically = true, clearAutomatically = true)
-    @Query("update Partida p set p.estudiante.id = :destinoId where p.estudiante.id = :origenId")
-    int trasladar(Integer origenId, Integer destinoId);
+    /** Traslada a otro estudiante solo las partidas de un videojuego (las de otros videojuegos no se tocan). */
+    @org.springframework.data.jpa.repository.Modifying(flushAutomatically = true)
+    @Query("""
+            update Partida p set p.estudiante.id = :destinoId
+            where p.estudiante.id = :origenId and p.videojuego.id = :videojuegoId
+            """)
+    int trasladarDeVideojuego(Integer origenId, Integer destinoId, Integer videojuegoId);
+
+    @Query("select count(p) from Partida p where p.estudiante.id = :estudianteId")
+    long contarDeEstudiante(Integer estudianteId);
+
+    @Query("select count(p) from Partida p where p.estudiante.id = :estudianteId and p.videojuego.id = :videojuegoId")
+    long contarDeEstudianteEnVideojuego(Integer estudianteId, Integer videojuegoId);
+
+    /**
+     * Igual que {@link #resumenSinAsignar()}, pero contando solo las partidas de los videojuegos indicados: es lo
+     * que puede ver un tutor (los videojuegos de sus grupos). Omite a quienes no jugaron ninguno de ellos.
+     */
+    @Query(value = """
+            select e.id, count(p.id), min(p.iniciada_el), max(p.iniciada_el),
+                   string_agg(distinct v.nombre, ', '), string_agg(distinct cast(v.id as text), ',')
+            from estudiante e
+            join partida p on p.estudiante_id = e.id
+            join videojuego v on v.id = p.videojuego_id
+            where e.grupo_id is null and p.videojuego_id in (:videojuegoIds)
+            group by e.id
+            """, nativeQuery = true)
+    java.util.List<Object[]> resumenSinAsignarDeVideojuegos(java.util.Collection<Integer> videojuegoIds);
 
     /** Resumen de partidas de los estudiantes sin grupo: [estudianteId, cantidad, primera, última, videojuegos]. */
     @Query(value = """

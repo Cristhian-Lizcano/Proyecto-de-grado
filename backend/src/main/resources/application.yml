@@ -1,10 +1,14 @@
 spring:
   application:
     name: repositorio-videojuegos-serios
+  config:
+    # En desarrollo local (./mvnw spring-boot:run) los secretos se leen del .env de la raíz del repositorio.
+    # En Docker ese archivo no existe dentro del contenedor y llegan como variables de entorno.
+    import: optional:file:.env[.properties],optional:file:../.env[.properties]
   datasource:
     url: ${DB_URL:jdbc:postgresql://localhost:5442/repositorio}
     username: ${DB_USER:repositorio}
-    password: ${DB_PASSWORD:repositorio}
+    password: ${DB_PASSWORD:}
   jpa:
     open-in-view: false
     hibernate:
@@ -20,27 +24,45 @@ spring:
 
 server:
   port: ${PORT:8080}
+  # Detrás de nginx: la dirección real del cliente llega en X-Forwarded-For (la usa el límite de intentos de
+  # inicio de sesión y la auditoría). Solo se acepta si la conexión viene de una red interna (el proxy).
+  forward-headers-strategy: native
   error:
-    include-message: always
+    include-message: never
+    include-stacktrace: never
 
+# Ningún secreto tiene valor por defecto: sin ellos (o con los valores de ejemplo) el servidor no arranca.
+# Se generan con: node preparar-entorno.mjs
 app:
   jwt:
-    # Clave HMAC de al menos 32 caracteres. CAMBIAR en producción.
-    secreto: ${JWT_SECRETO:clave-de-desarrollo-cambiar-en-produccion-0123456789}
+    # Clave HMAC de al menos 32 caracteres, aleatoria.
+    secreto: ${JWT_SECRETO:}
     duracion-minutos: ${JWT_DURACION_MINUTOS:480}
+  login:
+    # Inicios de sesión fallidos permitidos dentro de la ventana antes de bloquear temporalmente.
+    ventana: ${LOGIN_VENTANA:PT15M}
+    max-fallos-cuenta-ip: ${LOGIN_MAX_FALLOS_CUENTA_IP:5}
+    max-fallos-ip: ${LOGIN_MAX_FALLOS_IP:30}
+    max-fallos-cuenta: ${LOGIN_MAX_FALLOS_CUENTA:20}
   admin-inicial:
+    # Solo se usa la primera vez, con la base de datos vacía.
     correo: ${ADMIN_CORREO:admin@uis.edu.co}
-    contrasena: ${ADMIN_CONTRASENA:Admin123*}
+    contrasena: ${ADMIN_CONTRASENA:}
     nombre: ${ADMIN_NOMBRE:Administrador del sistema}
   demo:
-    # Crea un videojuego, un tutor, un grupo y estudiantes de ejemplo al iniciar.
-    habilitado: ${DEMO_HABILITADO:true}
-    api-key: ${DEMO_API_KEY:demo-api-key-solo-para-desarrollo}
+    # Crea un videojuego, un tutor, un grupo y estudiantes de ejemplo al iniciar. Apagado salvo que se pida.
+    habilitado: ${DEMO_HABILITADO:false}
+    api-key: ${DEMO_API_KEY:}
+    tutor-contrasena: ${DEMO_TUTOR_CONTRASENA:}
     # URL de la API de un videojuego de ejemplo (simulador/api-juego.mjs). Vacío = no se crea.
     url-api-juego: ${DEMO_URL_API_JUEGO:}
   cifrado:
-    # Clave para cifrar las credenciales de las APIs de los videojuegos. CAMBIAR en producción.
-    clave: ${APP_CLAVE_CIFRADO:clave-de-cifrado-de-desarrollo-cambiar}
+    # Clave (32+ caracteres, aleatoria) para cifrar las credenciales de las APIs de los videojuegos.
+    clave: ${APP_CLAVE_CIFRADO:}
+  integracion:
+    # Al leer la API de un videojuego solo se permiten direcciones públicas. Aquí se autorizan servidores
+    # internos concretos: nombres, direcciones IP o rangos CIDR separados por comas (p. ej. juego-demo,10.20.0.0/24).
+    destinos-privados: ${INTEGRACION_DESTINOS_PRIVADOS:}
   sincronizacion:
     # Lectura automática de las APIs de los videojuegos según el intervalo de cada una.
     habilitada: ${SINCRONIZACION_HABILITADA:true}
@@ -52,8 +74,10 @@ app:
 springdoc:
   swagger-ui:
     path: /swagger-ui.html
+    enabled: ${SWAGGER_HABILITADO:true}
   api-docs:
     path: /v3/api-docs
+    enabled: ${SWAGGER_HABILITADO:true}
 
 management:
   endpoints:

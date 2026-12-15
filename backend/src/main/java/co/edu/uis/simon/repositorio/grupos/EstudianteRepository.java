@@ -12,6 +12,8 @@ public interface EstudianteRepository extends JpaRepository<Estudiante, Integer>
 
     long countByGrupoId(Integer grupoId);
 
+    java.util.Optional<Estudiante> findByGrupoIdAndCodigoEstudiantil(Integer grupoId, String codigo);
+
     java.util.Optional<Estudiante> findFirstByCodigoEstudiantilAndGrupoIsNull(String codigo);
 
     List<Estudiante> findByGrupoIsNullOrderByCodigoEstudiantilAsc();

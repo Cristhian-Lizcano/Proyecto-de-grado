@@ -1,0 +1,10 @@
+# Termina TLS (certificado automático) y pasa todo al servidor web interno.
+{$DOMINIO} {
+	encode zstd gzip
+	header {
+		# Los navegadores recordarán usar siempre HTTPS con este dominio.
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		-Server
+	}
+	reverse_proxy frontend:80
+}

@@ -18,6 +18,7 @@ import co.edu.uis.simon.repositorio.integracion.CifradoCredenciales;
 import co.edu.uis.simon.repositorio.integracion.FuenteApi;
 import co.edu.uis.simon.repositorio.integracion.FuenteApiRepository;
 import co.edu.uis.simon.repositorio.integracion.MapeoApi;
+import co.edu.uis.simon.repositorio.seguridad.VerificacionSecretos;
 import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -49,7 +50,8 @@ public class DatosIniciales implements ApplicationRunner {
     @Value("${app.admin-inicial.contrasena}") private String adminContrasena;
     @Value("${app.admin-inicial.nombre}") private String adminNombre;
     @Value("${app.demo.habilitado}") private boolean demoHabilitado;
-    @Value("${app.demo.api-key}") private String demoApiKey;
+    @Value("${app.demo.api-key:}") private String demoApiKey;
+    @Value("${app.demo.tutor-contrasena:}") private String demoTutorContrasena;
     @Value("${app.demo.url-api-juego:}") private String demoUrlApiJuego;
 
     static final String NOMBRE_JUEGO_API = "Aventura de fracciones (API de ejemplo)";
@@ -70,16 +72,43 @@ public class DatosIniciales implements ApplicationRunner {
     @Transactional
     public void run(ApplicationArguments args) {
         if (usuarios.count() == 0) {
+            List<String> errores = new java.util.ArrayList<>();
+            VerificacionSecretos.revisar(errores, "ADMIN_CONTRASENA", adminContrasena, 8);
+            if (!errores.isEmpty()) {
+                throw new IllegalStateException("No se puede crear el administrador inicial: " + String.join("; ", errores)
+                        + ". Defina ADMIN_CONTRASENA en .env (node preparar-entorno.mjs lo genera)");
+            }
             Usuario admin = usuario(adminNombre, adminCorreo, adminContrasena, RolUsuario.ADMIN);
-            log.warn("Administrador inicial creado: {} (cambie la contraseña)", admin.getCorreoElectronico());
+            log.warn("Administrador inicial creado: {} (su contraseña es la de ADMIN_CONTRASENA)", admin.getCorreoElectronico());
             if (demoHabilitado) {
                 crearDemo(admin);
             }
+        } else {
+            avisarCredencialesPublicadas();
         }
         if (demoHabilitado && demoUrlApiJuego != null && !demoUrlApiJuego.isBlank()
                 && videojuegos.findAllByOrderByNombreAsc().stream().noneMatch(v -> v.getNombre().equals(NOMBRE_JUEGO_API))) {
             crearDemoApi();
         }
+    }
+
+    /**
+     * Una base de datos creada con una versión anterior puede conservar las credenciales que venían por defecto
+     * y que son públicas. No se cambian solas (son datos del usuario), pero se avisa en cada arranque.
+     */
+    private void avisarCredencialesPublicadas() {
+        String[][] conocidas = {{adminCorreo, "Admin123*"}, {"admin@uis.edu.co", "Admin123*"}, {"tutor@uis.edu.co", "Tutor123*"}};
+        java.util.Set<String> avisados = new java.util.HashSet<>();
+        for (String[] c : conocidas) {
+            usuarios.findByCorreoElectronicoIgnoreCase(c[0])
+                    .filter(u -> Boolean.TRUE.equals(u.getActivo()) && codificador.matches(c[1], u.getContrasenaHash()))
+                    .filter(u -> avisados.add(u.getCorreoElectronico()))
+                    .ifPresent(u -> log.error("SEGURIDAD: la cuenta {} conserva la contraseña de ejemplo publicada en el "
+                            + "repositorio. Cámbiela desde «Usuarios» o desactive la cuenta.", u.getCorreoElectronico()));
+        }
+        videojuegos.findByApiKeyHash(ApiKeys.hash("demo-api-key-solo-para-desarrollo"))
+                .ifPresent(v -> log.error("SEGURIDAD: el videojuego «{}» conserva la API key de ejemplo publicada en el "
+                        + "repositorio. Regenérela desde «Videojuegos».", v.getNombre()));
     }
 
     /**
@@ -135,7 +164,7 @@ public class DatosIniciales implements ApplicationRunner {
     }
 
     private void crearDemo(Usuario admin) {
-        Usuario tutor = usuario("Tutor de demostración", "tutor@uis.edu.co", "Tutor123*", RolUsuario.TUTOR);
+        Usuario tutor = usuario("Tutor de demostración", "tutor@uis.edu.co", demoTutorContrasena, RolUsuario.TUTOR);
 
         Videojuego v = new Videojuego();
         v.setNombre("Videojuego de demostración");
@@ -179,7 +208,8 @@ public class DatosIniciales implements ApplicationRunner {
             e.setNombreCompleto(d[1]);
             estudiantes.save(e);
         }
-        log.warn("Datos de demostración creados: tutor@uis.edu.co / Tutor123*, videojuego con API key de demo");
+        log.warn("Datos de demostración creados: tutor@uis.edu.co (contraseña de DEMO_TUTOR_CONTRASENA) y un "
+                + "videojuego con la API key de DEMO_API_KEY. No los use con datos reales.");
     }
 
     private Usuario usuario(String nombre, String correo, String contrasena, RolUsuario rol) {

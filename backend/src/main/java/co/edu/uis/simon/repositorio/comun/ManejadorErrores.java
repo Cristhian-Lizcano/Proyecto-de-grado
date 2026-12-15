@@ -6,7 +6,10 @@ import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
+import co.edu.uis.simon.repositorio.seguridad.DemasiadosIntentosException;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.access.AccessDeniedException;
@@ -50,6 +53,15 @@ public class ManejadorErrores {
     @ExceptionHandler({BadCredentialsException.class, DisabledException.class})
     public ProblemDetail credenciales(RuntimeException ex) {
         return problema(HttpStatus.UNAUTHORIZED, "Autenticación fallida", "Correo o contraseña incorrectos, o usuario inactivo");
+    }
+
+    @ExceptionHandler(DemasiadosIntentosException.class)
+    public ResponseEntity<ProblemDetail> demasiadosIntentos(DemasiadosIntentosException ex) {
+        long minutos = Math.max(1, (ex.getSegundos() + 59) / 60);
+        ProblemDetail p = problema(HttpStatus.TOO_MANY_REQUESTS, "Demasiados intentos",
+                "Demasiados intentos fallidos. Intente de nuevo en " + minutos + (minutos == 1 ? " minuto" : " minutos"));
+        return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                .header(HttpHeaders.RETRY_AFTER, String.valueOf(ex.getSegundos())).body(p);
     }
 
     @ExceptionHandler(AccessDeniedException.class)

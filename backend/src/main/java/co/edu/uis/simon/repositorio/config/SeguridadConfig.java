@@ -27,6 +27,7 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.JwtEncoder;
+import org.springframework.security.oauth2.jwt.JwtValidators;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.security.oauth2.jwt.NimbusJwtEncoder;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
@@ -48,6 +49,9 @@ import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 @Configuration
 @EnableMethodSecurity
 public class SeguridadConfig {
+
+    /** Emisor ({@code iss}) de los tokens de sesión. */
+    public static final String EMISOR_JWT = "repositorio-videojuegos-serios";
 
     @Bean
     @Order(1)
@@ -132,7 +136,10 @@ public class SeguridadConfig {
 
     @Bean
     JwtDecoder jwtDecoder(SecretKey clave) {
-        return NimbusJwtDecoder.withSecretKey(clave).macAlgorithm(MacAlgorithm.HS256).build();
+        NimbusJwtDecoder decoder = NimbusJwtDecoder.withSecretKey(clave).macAlgorithm(MacAlgorithm.HS256).build();
+        // Además de la firma y la vigencia se exige el emisor: un token firmado para otro sistema no sirve aquí.
+        decoder.setJwtValidator(JwtValidators.createDefaultWithIssuer(EMISOR_JWT));
+        return decoder;
     }
 
     @Bean
