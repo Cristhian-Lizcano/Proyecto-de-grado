@@ -84,9 +84,47 @@ public class GrupoService {
     }
 
     @Transactional(readOnly = true)
-    public List<EstudianteRespuesta> listarEstudiantes(Integer grupoId) {
+    public List<EstudianteDelGrupo> listarEstudiantes(Integer grupoId) {
         obtenerConAcceso(grupoId);
-        return estudiantes.findByGrupoIdOrderByNombreCompletoAsc(grupoId).stream().map(EstudianteRespuesta::de).toList();
+        Map<Integer, Object[]> resumen = new java.util.HashMap<>();
+        partidas.resumenDeGrupo(grupoId).forEach(f -> resumen.put(((Number) f[0]).intValue(), f));
+        return estudiantes.findByGrupoIdOrderByNombreCompletoAsc(grupoId).stream().map(e -> {
+            Object[] f = resumen.get(e.getId());
+            return new EstudianteDelGrupo(e.getId(), e.getCodigoEstudiantil(), e.getNombreCompleto(), grupoId,
+                    f == null ? 0 : ((Number) f[1]).longValue(), fecha(f, 2));
+        }).toList();
+    }
+
+    /**
+     * Corrige el nombre o el código de un estudiante inscrito. Sus partidas se conservan. Si el código nuevo ya
+     * tenía partidas "sin asignar" del videojuego del grupo, se recuperan igual que al inscribirlo.
+     */
+    @Transactional
+    public EstudianteRespuesta actualizarEstudiante(Integer grupoId, Integer estudianteId, GuardarEstudiante datos) {
+        GrupoAcademico g = obtenerConAcceso(grupoId);
+        Estudiante e = estudiantes.findById(estudianteId)
+                .filter(x -> x.getGrupo() != null && Objects.equals(x.getGrupo().getId(), grupoId))
+                .orElseThrow(() -> new RecursoNoEncontradoException("El estudiante no pertenece al grupo"));
+        String anterior = e.getCodigoEstudiantil();
+        String codigo = datos.codigoEstudiantil().trim();
+        boolean cambiaCodigo = !codigo.equals(anterior);
+        if (cambiaCodigo && estudiantes.existsByGrupoIdAndCodigoEstudiantil(grupoId, codigo)) {
+            throw new ReglaNegocioException(HttpStatus.CONFLICT, "Ya hay un estudiante con el código " + codigo + " en el grupo");
+        }
+        e.setCodigoEstudiantil(codigo);
+        e.setNombreCompleto(datos.nombreCompleto().trim());
+        long recuperadas = 0;
+        if (cambiaCodigo) {
+            estudiantes.flush();
+            var pendiente = estudiantes.findFirstByCodigoEstudiantilAndGrupoIsNull(codigo);
+            if (pendiente.isPresent()) {
+                recuperadas = partidas.contarDeEstudianteEnVideojuego(pendiente.get().getId(), g.getVideojuego().getId());
+                incorporar(pendiente.get(), g, null);
+            }
+        }
+        auditoria.registrar("ACTUALIZAR_ESTUDIANTE", "Estudiante", Map.of("grupoId", grupoId,
+                "codigoEstudiantil", codigo, "codigoAnterior", anterior, "partidasRecuperadas", recuperadas));
+        return EstudianteRespuesta.de(e);
     }
 
     @Transactional
@@ -130,6 +168,11 @@ public class GrupoService {
         Estudiante e = estudiantes.findById(estudianteId)
                 .filter(x -> x.getGrupo() != null && Objects.equals(x.getGrupo().getId(), grupoId))
                 .orElseThrow(() -> new RecursoNoEncontradoException("El estudiante no pertenece al grupo"));
+        long jugadas = partidas.contarDeEstudiante(e.getId());
+        if (jugadas > 0) {
+            throw new ReglaNegocioException(HttpStatus.CONFLICT, "No se puede retirar a " + e.getNombreCompleto()
+                    + ": tiene " + jugadas + " partida(s) registradas, que hacen parte de los informes del grupo");
+        }
         estudiantes.delete(e);
         estudiantes.flush();
         auditoria.registrar("ELIMINAR_ESTUDIANTE", "Estudiante",

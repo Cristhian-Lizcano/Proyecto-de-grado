@@ -51,7 +51,7 @@ public class GrupoController {
 
     @GetMapping("/{id}/estudiantes")
     @Operation(summary = "Listar estudiantes del grupo")
-    public List<EstudianteRespuesta> estudiantes(@PathVariable Integer id) {
+    public List<EstudianteDelGrupo> estudiantes(@PathVariable Integer id) {
         return servicio.listarEstudiantes(id);
     }
 
@@ -60,6 +60,13 @@ public class GrupoController {
     @Operation(summary = "Inscribir un estudiante en el grupo")
     public EstudianteRespuesta agregar(@PathVariable Integer id, @Valid @RequestBody GuardarEstudiante datos) {
         return servicio.agregarEstudiante(id, datos);
+    }
+
+    @PutMapping("/{id}/estudiantes/{estudianteId}")
+    @Operation(summary = "Corregir el nombre o el código de un estudiante inscrito (sus partidas se conservan)")
+    public EstudianteRespuesta actualizarEstudiante(@PathVariable Integer id, @PathVariable Integer estudianteId,
+                                                    @Valid @RequestBody GuardarEstudiante datos) {
+        return servicio.actualizarEstudiante(id, estudianteId, datos);
     }
 
     @PostMapping("/{id}/estudiantes/importar")

@@ -39,6 +39,16 @@ public interface PartidaRepository extends JpaRepository<Partida, UUID>, JpaSpec
             """, nativeQuery = true)
     java.util.List<Object[]> resumenSinAsignarDeVideojuegos(java.util.Collection<Integer> videojuegoIds);
 
+    /** Partidas de cada estudiante de un grupo: [estudianteId, cantidad, última]. Omite a quienes no han jugado. */
+    @Query(value = """
+            select p.estudiante_id, count(p.id), max(p.iniciada_el)
+            from partida p
+            join estudiante e on e.id = p.estudiante_id
+            where e.grupo_id = :grupoId
+            group by p.estudiante_id
+            """, nativeQuery = true)
+    java.util.List<Object[]> resumenDeGrupo(Integer grupoId);
+
     /** Resumen de partidas de los estudiantes sin grupo: [estudianteId, cantidad, primera, última, videojuegos]. */
     @Query(value = """
             select e.id, count(p.id), min(p.iniciada_el), max(p.iniciada_el),

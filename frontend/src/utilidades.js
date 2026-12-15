@@ -29,13 +29,61 @@ export function descargarCsv(nombre, columnas, filas) {
   URL.revokeObjectURL(url)
 }
 
-/** Lee un CSV simple "codigo;nombre" o "codigo,nombre" (con o sin encabezado). */
-export function leerCsvEstudiantes(texto) {
-  return texto
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean)
-    .map((l) => l.split(/[;,\t]/).map((x) => x.trim().replace(/^"|"$/g, '')))
-    .filter((c) => c.length >= 2 && /\d/.test(c[0]))
-    .map(([codigoEstudiantil, ...resto]) => ({ codigoEstudiantil, nombreCompleto: resto.join(' ').trim() }))
+export const LIMITE_CODIGO = 30
+export const LIMITE_NOMBRE = 150
+
+/** Parte una línea en [código, nombre]. Acepta lo que sale de Excel (tabulador), CSV (; o ,) o «código nombre». */
+function partirLinea(linea) {
+  const limpiar = (x) => x.trim().replace(/^"|"$/g, '').trim()
+  let partes
+  if (linea.includes('\t')) partes = linea.split('\t')
+  else if (linea.includes(';')) partes = linea.split(';')
+  else if (linea.includes(',')) partes = [linea.slice(0, linea.indexOf(',')), linea.slice(linea.indexOf(',') + 1)]
+  else {
+    const m = linea.match(/^(\S+)\s+(.*)$/)
+    partes = m ? [m[1], m[2]] : [linea]
+  }
+  const [codigo, ...resto] = partes.map(limpiar)
+  return [codigo ?? '', resto.filter(Boolean).join(' ').replace(/\s+/g, ' ')]
+}
+
+/**
+ * Revisa una lista de estudiantes pegada o leída de un archivo, una fila por estudiante.
+ * Devuelve cada fila con su estado: «ok» (se puede inscribir) o el motivo por el que se omite.
+ *
+ * @param texto lista en bruto
+ * @param inscritos códigos que ya están en el grupo
+ */
+export function analizarListaEstudiantes(texto, inscritos = []) {
+  const yaInscritos = new Set(inscritos)
+  const vistos = new Set()
+  const filas = []
+  ;(texto ?? '').split(/\r?\n/).forEach((bruta, i) => {
+    const linea = bruta.replace(/^\uFEFF/, '').trim()
+    if (!linea) return
+    const [codigoEstudiantil, nombreCompleto] = partirLinea(linea)
+    // Encabezado típico («código;nombre»): se ignora en silencio
+    if (!filas.length && !/\d/.test(codigoEstudiantil) && /c[oó]d|nombre|estudiante/i.test(linea)) return
+    let estado = 'ok'
+    let motivo = ''
+    if (!codigoEstudiantil) [estado, motivo] = ['error', 'Falta el código']
+    else if (!nombreCompleto) [estado, motivo] = ['error', 'Falta el nombre']
+    else if (codigoEstudiantil.length > LIMITE_CODIGO) [estado, motivo] = ['error', `El código supera ${LIMITE_CODIGO} caracteres`]
+    else if (nombreCompleto.length > LIMITE_NOMBRE) [estado, motivo] = ['error', `El nombre supera ${LIMITE_NOMBRE} caracteres`]
+    else if (vistos.has(codigoEstudiantil)) [estado, motivo] = ['repetido', 'Código repetido en la lista']
+    else if (yaInscritos.has(codigoEstudiantil)) [estado, motivo] = ['inscrito', 'Ya está inscrito en el grupo']
+    if (estado === 'ok') vistos.add(codigoEstudiantil)
+    filas.push({ linea: i + 1, codigoEstudiantil, nombreCompleto, estado, motivo })
+  })
+  return filas
+}
+
+/** Lee un archivo de texto. Excel suele guardar los CSV en Windows-1252: si no es UTF-8 válido, se lee así. */
+export async function leerArchivoTexto(archivo) {
+  const bytes = await archivo.arrayBuffer()
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+  } catch {
+    return new TextDecoder('windows-1252').decode(bytes)
+  }
 }

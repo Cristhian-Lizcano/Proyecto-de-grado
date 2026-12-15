@@ -36,6 +36,11 @@ public final class GrupoDtos {
         }
     }
 
+    /** Estudiante inscrito en un grupo, con el resumen de sus partidas para la lista del grupo. */
+    public record EstudianteDelGrupo(Integer id, String codigoEstudiantil, String nombreCompleto, Integer grupoId,
+                                     long cantidadPartidas, java.time.OffsetDateTime ultimaPartida) {
+    }
+
     /** Estudiante que llegó desde un videojuego sin estar inscrito en un grupo. */
     public record EstudianteSinAsignar(Integer id, String codigoEstudiantil, String nombreCompleto,
                                        long cantidadPartidas, java.time.OffsetDateTime primeraPartida,
