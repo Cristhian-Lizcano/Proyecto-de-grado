@@ -449,6 +449,63 @@ async function main() {
   r = await pedir('GET', '/api/auditoria?accion=LOGIN_BLOQUEADO&tamano=5', { token: admin })
   comprobar('el bloqueo queda en la auditoría con la dirección de origen', exito(r) && lista(r.json).some((a) => a.detalles?.correo === fantasma.correo && !!a.detalles?.ip), corto(r))
 
+  console.log('\n13. Integridad de datos ante reintentos y peticiones simultáneas')
+  r = await pedir('POST', '/api/videojuegos', { token: admin, cuerpo: { nombre: `Juego simultáneo ${sello}`, descripcion: '', areaConocimiento: '' } })
+  const idSimul = r.json?.videojuego?.id
+  const keySimul = r.json?.apiKey
+  comprobar('registrar un videojuego para las pruebas de simultaneidad', r.estado === 201 && !!keySimul, corto(r))
+  const enviar = (cuerpo) => pedir('POST', '/api/v1/telemetria/partidas', { apiKey: keySimul, cuerpo })
+  const cuenta = (rs) => rs.reduce((a, x) => ({ ...a, [x.estado]: (a[x.estado] ?? 0) + 1 }), {})
+
+  const repetida = partida(`SIM-${sello}`, { puntaje: 70 })
+  let respuestasSimul = await Promise.all(Array.from({ length: 12 }, () => enviar(repetida)))
+  let conteo = cuenta(respuestasSimul)
+  comprobar('la misma partida enviada 12 veces a la vez: un 201 y el resto 200', conteo[201] === 1 && conteo[200] === 11, JSON.stringify(conteo))
+  r = await pedir('GET', `/api/partidas/${repetida.partidaId}`, { token: admin })
+  comprobar('y sus eventos quedan una sola vez', exito(r) && r.json?.eventos?.length === repetida.eventos.length, corto(r))
+
+  respuestasSimul = await Promise.all(Array.from({ length: 12 }, (_, i) => {
+    const p = partida(`SIMN-${sello}`, { puntaje: 60, minutosAtras: 100 + i })
+    p.metricasResumen = { [`variable_${i}`]: i }
+    return enviar(p)
+  }))
+  conteo = cuenta(respuestasSimul)
+  comprobar('12 partidas simultáneas de un estudiante aún no registrado: todas 201', conteo[201] === 12, JSON.stringify(conteo))
+  r = await pedir('GET', `/api/videojuegos/${idSimul}`, { token: admin })
+  const clavesSimul = (r.json?.esquemaVariables?.metricas ?? []).map((m) => m.clave)
+  comprobar('el esquema conserva las variables de las 12 (ninguna ingesta borra las de otra)',
+    Array.from({ length: 12 }, (_, i) => `variable_${i}`).every((k) => clavesSimul.includes(k)), clavesSimul.join(','))
+
+  const sinId = partida(`SIM-${sello}`, { puntaje: 55, minutosAtras: 500 })
+  delete sinId.partidaId
+  const primera = await enviar(sinId)
+  const segunda = await enviar(sinId)
+  comprobar('sin partidaId, reenviar la misma partida no la duplica → 201 y luego 200',
+    primera.estado === 201 && segunda.estado === 200 && primera.json?.partidaId === segunda.json?.partidaId, `${corto(primera)} | ${corto(segunda)}`)
+
+  const editado = { nombre: `Juego simultáneo ${sello}`, descripcion: 'editado', areaConocimiento: '', esquemaVariables: r.json?.esquemaVariables }
+  const versionVista = r.json?.version
+  await enviar({ ...partida(`SIM-${sello}`, { puntaje: 80, minutosAtras: 700 }), metricasResumen: { variable_tardia: 1 } })
+  r = await pedir('PUT', `/api/videojuegos/${idSimul}`, { token: admin, cuerpo: { ...editado, version: versionVista } })
+  comprobar('editar un videojuego que cambió entretanto no borra las variables nuevas → 409', r.estado === 409, corto(r))
+  r = await pedir('GET', `/api/videojuegos/${idSimul}`, { token: admin })
+  comprobar('la variable que llegó durante la edición sigue en el esquema',
+    (r.json?.esquemaVariables?.metricas ?? []).some((m) => m.clave === 'variable_tardia'), corto(r))
+  r = await pedir('PUT', `/api/videojuegos/${idSimul}`, { token: admin, cuerpo: { ...editado, esquemaVariables: r.json?.esquemaVariables, version: r.json?.version } })
+  comprobar('con la versión actual sí se guarda', exito(r) && r.json?.descripcion === 'editado', corto(r))
+
+  console.log('\n14. Peticiones mal formadas')
+  r = await pedir('GET', '/api/partidas/esto-no-es-un-uuid', { token: admin })
+  comprobar('identificador de partida mal formado → 400', r.estado === 400, corto(r))
+  r = await pedir('GET', '/api/videojuegos/abc', { token: admin })
+  comprobar('identificador no numérico → 400', r.estado === 400, corto(r))
+  r = await pedir('GET', '/api/partidas?pagina=x', { token: admin })
+  comprobar('parámetro con tipo incorrecto → 400', r.estado === 400, corto(r))
+  r = await pedir('GET', `/api/ruta-inexistente-${sello}`, { token: admin })
+  comprobar('ruta inexistente → 404', r.estado === 404, corto(r))
+  r = await pedir('DELETE', '/api/auth/login', { token: admin })
+  comprobar('método no permitido → 405', r.estado === 405, corto(r))
+
   console.log(`\nResultado: ${ok} correctas, ${fallos.length} con fallas`)
   if (fallos.length) {
     fallos.forEach((f) => console.log(`  - ${f}`))

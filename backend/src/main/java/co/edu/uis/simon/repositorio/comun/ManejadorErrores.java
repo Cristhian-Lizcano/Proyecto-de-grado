@@ -5,7 +5,11 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import jakarta.validation.ConstraintViolationException;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.OptimisticLockingFailureException;
+import org.springframework.web.ErrorResponse;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import co.edu.uis.simon.repositorio.seguridad.DemasiadosIntentosException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -75,11 +79,49 @@ public class ManejadorErrores {
                 "La operación viola una restricción de la base de datos (registro duplicado o en uso)");
     }
 
+    @ExceptionHandler(OptimisticLockingFailureException.class)
+    public ProblemDetail modificadoALaVez(OptimisticLockingFailureException ex) {
+        return problema(HttpStatus.CONFLICT, "Conflicto de datos",
+                "Otra operación modificó el mismo registro al mismo tiempo. Vuelva a intentarlo");
+    }
+
+    /** Un valor de la URL que no tiene el formato esperado (p. ej. un identificador que no es un UUID). */
+    @ExceptionHandler(MethodArgumentTypeMismatchException.class)
+    public ProblemDetail parametroInvalido(MethodArgumentTypeMismatchException ex) {
+        return problema(HttpStatus.BAD_REQUEST, "Parámetro inválido",
+                "El valor de '" + ex.getName() + "' no tiene el formato esperado");
+    }
+
+    @ExceptionHandler(ConstraintViolationException.class)
+    public ProblemDetail restriccion(ConstraintViolationException ex) {
+        return problema(HttpStatus.BAD_REQUEST, "Datos inválidos", "Alguno de los parámetros no es válido");
+    }
+
     @ExceptionHandler(Exception.class)
     public ProblemDetail general(Exception ex) {
+        // Errores propios del protocolo (parámetro ausente, método no permitido, ruta inexistente, tipo de
+        // contenido no admitido…): son fallos de la petición, no del servidor, y traen su propio código.
+        if (ex instanceof ErrorResponse respuesta && respuesta.getStatusCode().is4xxClientError()) {
+            HttpStatus estado = HttpStatus.valueOf(respuesta.getStatusCode().value());
+            return problema(estado, TITULOS.getOrDefault(estado, "Solicitud no válida"),
+                    DETALLES.getOrDefault(estado, "La petición no es válida"));
+        }
         log.error("Error no controlado", ex);
         return problema(HttpStatus.INTERNAL_SERVER_ERROR, "Error interno", "Ocurrió un error inesperado");
     }
+
+    private static final Map<HttpStatus, String> TITULOS = Map.of(
+            HttpStatus.NOT_FOUND, "Recurso no encontrado",
+            HttpStatus.METHOD_NOT_ALLOWED, "Método no permitido",
+            HttpStatus.UNSUPPORTED_MEDIA_TYPE, "Tipo de contenido no admitido",
+            HttpStatus.NOT_ACCEPTABLE, "Formato de respuesta no disponible");
+
+    private static final Map<HttpStatus, String> DETALLES = Map.of(
+            HttpStatus.BAD_REQUEST, "Falta un parámetro obligatorio o alguno no tiene el formato esperado",
+            HttpStatus.NOT_FOUND, "La dirección solicitada no existe",
+            HttpStatus.METHOD_NOT_ALLOWED, "La dirección no admite ese método HTTP",
+            HttpStatus.UNSUPPORTED_MEDIA_TYPE, "El cuerpo debe enviarse como application/json",
+            HttpStatus.NOT_ACCEPTABLE, "La respuesta solo está disponible en JSON");
 
     private ProblemDetail problema(HttpStatus estado, String titulo, String detalle) {
         ProblemDetail p = ProblemDetail.forStatusAndDetail(estado, detalle);

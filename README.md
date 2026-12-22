@@ -154,9 +154,12 @@ transacciones) y **Repository** (Spring Data JPA).
 ## Modelo de datos
 
 La migración [V1__esquema_inicial.sql](backend/src/main/resources/db/migration/V1__esquema_inicial.sql)
-implementa el diagrama de clases y
+implementa el diagrama de clases,
 [V2__lectura_api_videojuegos.sql](backend/src/main/resources/db/migration/V2__lectura_api_videojuegos.sql)
-agrega la lectura de APIs:
+agrega la lectura de APIs y
+[V3__integridad_de_datos.sql](backend/src/main/resources/db/migration/V3__integridad_de_datos.sql) protege los
+datos ante peticiones simultáneas y reintentos (versión del videojuego, unicidad de `partida.id_origen` por
+videojuego):
 
 - **Relacional**: `usuario`, `registro_auditoria`, `videojuego`, `grupo_academico`, `estudiante`, `partida`,
   `evento_telemetria`, `plantilla_informe`.
@@ -271,7 +274,7 @@ Con el prototipo en ejecución (`docker compose up -d --build`) y los datos de d
 |---|---|---|
 | Humo | `node pruebas/prueba-humo.mjs` | Que los servicios respondan y los tres módulos funcionen de punta a punta |
 | Integración | `node pruebas/prueba-integracion.mjs` | El ciclo completo de incorporar un videojuego: tutor, grupo, estudiantes, partidas, informes (con valores calculados conocidos), lectura de API, permisos y auditoría. También la seguridad: destinos internos bloqueados, aislamiento entre videojuegos y límite de intentos de inicio de sesión |
-| Unitarias | `.\pruebas\pruebas-unitarias.ps1` o `cd backend && ./mvnw test` | Generador de informes, mapeo de APIs, descubrimiento de variables, cifrado, API keys, filtro de destinos (SSRF), cliente de APIs, límite de intentos y verificación de secretos |
+| Unitarias | `sh pruebas/pruebas-unitarias.sh` (Windows: `.\pruebas\pruebas-unitarias.ps1`); con JDK 21 instalado, `cd backend && ./mvnw test` | Generador de informes, mapeo de APIs, descubrimiento de variables, ingesta ante peticiones simultáneas, cifrado, API keys, filtro de destinos (SSRF), cliente de APIs, límite de intentos y verificación de secretos |
 
 La prueba de integración crea sus propios datos con nombres únicos y puede repetirse. Para volver a una base limpia:
 `docker compose down -v`.

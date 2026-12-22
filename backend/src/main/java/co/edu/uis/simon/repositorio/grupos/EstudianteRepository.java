@@ -18,6 +18,17 @@ public interface EstudianteRepository extends JpaRepository<Estudiante, Integer>
 
     List<Estudiante> findByGrupoIsNullOrderByCodigoEstudiantilAsc();
 
+    /**
+     * Crea el estudiante «sin asignar» si aún no existe. Si otra petición lo crea a la vez, esta espera y no
+     * hace nada (en vez de fallar por duplicado): después basta con leerlo.
+     */
+    @org.springframework.data.jpa.repository.Modifying
+    @Query(value = """
+            insert into estudiante (codigo_estudiantil, nombre_completo) values (:codigo, :nombre)
+            on conflict (codigo_estudiantil) where grupo_id is null do nothing
+            """, nativeQuery = true)
+    int crearSinAsignarSiNoExiste(String codigo, String nombre);
+
     /** Estudiante con ese código inscrito en un grupo que tiene asignado el videojuego. */
     @Query("""
             select e from Estudiante e

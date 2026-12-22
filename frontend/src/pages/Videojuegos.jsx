@@ -24,7 +24,7 @@ export default function Videojuegos() {
 
   const guardar = async (v) => {
     try {
-      const cuerpo = { nombre: v.nombre, descripcion: v.descripcion, areaConocimiento: v.areaConocimiento, esquemaVariables: v.esquemaVariables }
+      const cuerpo = { nombre: v.nombre, descripcion: v.descripcion, areaConocimiento: v.areaConocimiento, esquemaVariables: v.esquemaVariables, version: v.version }
       if (v.id) {
         await api.put(`/videojuegos/${v.id}`, cuerpo)
         notificar('Videojuego actualizado')
@@ -36,6 +36,8 @@ export default function Videojuegos() {
       recargar()
     } catch (e) {
       notificar(e.message, 'error')
+      // 409: el videojuego cambió mientras se editaba; se recarga para que al reabrirlo esté al día.
+      if (e.estado === 409) recargar()
     }
   }
 

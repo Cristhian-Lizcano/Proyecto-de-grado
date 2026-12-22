@@ -13,14 +13,21 @@ import java.time.OffsetDateTime;
 import java.util.*;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * Núcleo común de almacenamiento de partidas, usado tanto por la API de recepción (PUSH) como por la lectura de
  * las APIs de los videojuegos (API). Resuelve al estudiante, guarda la partida con sus datos libres en JSONB y
  * descubre las variables nuevas para el esquema del videojuego.
+ *
+ * <p>Las transacciones se manejan aquí mismo (y no con {@code @Transactional}) para poder repetirlas: cuando dos
+ * peticiones simultáneas chocan, la que pierde se reintenta y encuentra lo que guardó la otra, en lugar de fallar.
  */
 @Service
 @RequiredArgsConstructor
@@ -29,6 +36,11 @@ public class IngestaService {
     private final PartidaRepository partidas;
     private final EstudianteRepository estudiantes;
     private final VideojuegoRepository videojuegos;
+    private final TransactionTemplate tx;
+
+    private static final Logger log = LoggerFactory.getLogger(IngestaService.class);
+    static final int MAX_INTENTOS_PARTIDA = 3;
+    static final int MAX_INTENTOS_ESQUEMA = 5;
 
     public record Resultado(UUID partidaId, boolean nueva, boolean sinAsignar, int eventos, List<String> advertencias) {
     }
@@ -40,16 +52,62 @@ public class IngestaService {
      * @param acumulador si no es nulo, las variables observadas se acumulan para aplicarlas al final de un lote;
      *                   si es nulo, se agregan al esquema en esta misma transacción
      */
-    @Transactional
     public Resultado registrar(Integer videojuegoId, PartidaEntrante p, OrigenPartida origen, boolean estricto,
                                DescubridorEsquema acumulador) {
-        Optional<Partida> existente = partidas.findById(p.partidaId());
-        if (existente.isPresent()) {
-            if (!existente.get().getVideojuego().getId().equals(videojuegoId)) {
-                throw new ReglaNegocioException(HttpStatus.CONFLICT, "El identificador de partida ya está en uso");
+        Resultado r = guardarConReintentos(videojuegoId, p, origen, estricto);
+        if (!r.nueva()) {
+            return r;
+        }
+        if (acumulador != null) {
+            acumulador.observar(p);
+            return r;
+        }
+        // El esquema se actualiza aparte de la partida: si falla, la partida ya quedó guardada.
+        DescubridorEsquema d = new DescubridorEsquema();
+        d.observar(p);
+        try {
+            int nuevas = aplicarEsquema(videojuegoId, d);
+            if (nuevas > 0) {
+                List<String> advertencias = new ArrayList<>(r.advertencias());
+                advertencias.add(nuevas + " variable(s) nueva(s) agregada(s) automáticamente al esquema del videojuego");
+                return new Resultado(r.partidaId(), true, r.sinAsignar(), r.eventos(), advertencias);
             }
-            return new Resultado(p.partidaId(), false, existente.get().getEstudiante().getGrupo() == null,
-                    existente.get().getEventos().size(), List.of());
+        } catch (RuntimeException e) {
+            log.error("No se pudo actualizar el esquema del videojuego {}", videojuegoId, e);
+        }
+        return r;
+    }
+
+    /**
+     * Guarda la partida en su propia transacción. Si choca con otra petición simultánea (la misma partida enviada
+     * dos veces a la vez, o dos partidas del mismo estudiante aún sin registrar), se repite: en el segundo intento
+     * la partida o el estudiante ya existen y la operación termina como un reintento normal.
+     */
+    private Resultado guardarConReintentos(Integer videojuegoId, PartidaEntrante p, OrigenPartida origen, boolean estricto) {
+        for (int intento = 1; ; intento++) {
+            try {
+                return tx.execute(s -> guardar(videojuegoId, p, origen, estricto));
+            } catch (DataIntegrityViolationException e) {
+                if (intento >= MAX_INTENTOS_PARTIDA) {
+                    throw e;
+                }
+            }
+        }
+    }
+
+    private Resultado guardar(Integer videojuegoId, PartidaEntrante p, OrigenPartida origen, boolean estricto) {
+        Optional<Partida> existente = partidas.findById(p.partidaId());
+        if (existente.isPresent() && !existente.get().getVideojuego().getId().equals(videojuegoId)) {
+            throw new ReglaNegocioException(HttpStatus.CONFLICT, "El identificador de partida ya está en uso");
+        }
+        if (existente.isEmpty() && p.idOrigen() != null) {
+            // Misma partida del juego registrada con otro identificador interno (p. ej. llegó por las dos vías).
+            existente = partidas.findFirstByVideojuegoIdAndIdOrigen(videojuegoId, p.idOrigen());
+        }
+        if (existente.isPresent()) {
+            Partida ya = existente.get();
+            return new Resultado(ya.getId(), false, ya.getEstudiante().getGrupo() == null,
+                    (int) partidas.contarEventos(ya.getId()), List.of());
         }
 
         Videojuego videojuego = videojuegos.findById(videojuegoId).orElseThrow();
@@ -106,42 +164,48 @@ public class IngestaService {
                 partida.agregarEvento(ev);
             }
         }
-        partidas.save(partida);
-
-        if (acumulador != null) {
-            acumulador.observar(p);
-        } else {
-            DescubridorEsquema d = new DescubridorEsquema();
-            d.observar(p);
-            int nuevas = aplicar(videojuego, d);
-            if (nuevas > 0) {
-                advertencias.add(nuevas + " variable(s) nueva(s) agregada(s) automáticamente al esquema del videojuego");
-            }
-        }
+        partida.marcarNueva();
+        partidas.saveAndFlush(partida);
         return new Resultado(partida.getId(), true, sinAsignar, partida.getEventos().size(), advertencias);
     }
 
-    /** Agrega al esquema del videojuego las variables acumuladas en un lote. Devuelve cuántas son nuevas. */
-    @Transactional
+    /**
+     * Agrega al esquema del videojuego las variables observadas. Devuelve cuántas son nuevas.
+     *
+     * <p>Lo normal es que no haya nada nuevo, y entonces no se bloquea ni se escribe nada. Si lo hay, el
+     * videojuego se bloquea mientras se combina: las ingestas simultáneas hacen fila y ninguna borra las
+     * variables de otra. Si aun así una edición manual lo modificó a la vez, se vuelve a leer y a combinar.
+     */
     public int aplicarEsquema(Integer videojuegoId, DescubridorEsquema d) {
-        return aplicar(videojuegos.findById(videojuegoId).orElseThrow(), d);
-    }
-
-    private int aplicar(Videojuego v, DescubridorEsquema d) {
-        DescubridorEsquema.Combinacion c = d.combinar(v.getEsquemaVariables());
-        if (c.variablesNuevas() > 0) {
-            v.setEsquemaVariables(c.esquema());
+        Boolean hayNuevas = tx.execute(s -> d.combinar(
+                videojuegos.findById(videojuegoId).orElseThrow().getEsquemaVariables()).variablesNuevas() > 0);
+        if (!Boolean.TRUE.equals(hayNuevas)) {
+            return 0;
         }
-        return c.variablesNuevas();
+        for (int intento = 1; ; intento++) {
+            try {
+                Integer nuevas = tx.execute(s -> {
+                    Videojuego v = videojuegos.bloquear(videojuegoId).orElseThrow();
+                    DescubridorEsquema.Combinacion c = d.combinar(v.getEsquemaVariables());
+                    if (c.variablesNuevas() > 0) {
+                        v.setEsquemaVariables(c.esquema());
+                    }
+                    return c.variablesNuevas();
+                });
+                return nuevas == null ? 0 : nuevas;
+            } catch (OptimisticLockingFailureException e) {
+                if (intento >= MAX_INTENTOS_ESQUEMA) {
+                    throw e;
+                }
+            }
+        }
     }
 
     private Estudiante estudianteSinAsignar(String codigo, String nombre) {
         return estudiantes.findFirstByCodigoEstudiantilAndGrupoIsNull(codigo).orElseGet(() -> {
-            Estudiante e = new Estudiante();
-            e.setCodigoEstudiantil(codigo);
             String n = nombre == null || nombre.isBlank() ? "Estudiante " + codigo : nombre.trim();
-            e.setNombreCompleto(n.length() > 150 ? n.substring(0, 150) : n);
-            return estudiantes.save(e);
+            estudiantes.crearSinAsignarSiNoExiste(codigo, n.length() > 150 ? n.substring(0, 150) : n);
+            return estudiantes.findFirstByCodigoEstudiantilAndGrupoIsNull(codigo).orElseThrow();
         });
     }
 

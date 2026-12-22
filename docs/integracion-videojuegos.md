@@ -99,6 +99,16 @@ debe devolver las partidas que terminaron después de esa fecha. Si las devuelve
 partidas ya registradas se reconocen por su identificador y no se duplican. Si la API no admite `desde`, se
 deja vacío ese campo del mapeo y se pide todo en cada lectura.
 
+El punto de lectura solo avanza cuando no deja partidas atrás:
+
+- Si la lectura falla a medias (la API deja de responder, un error del servidor), la siguiente retoma desde el
+  mismo punto.
+- Cada lectura procesa como máximo 10 000 partidas o 100 páginas. Si la API tiene más, la siguiente lectura
+  continúa donde quedó, siempre que la API entregue las partidas **ordenadas de la más antigua a la más
+  reciente**. Si no las ordena, las que excedan el límite no se pueden leer.
+- Las partidas rechazadas por sus datos (p. ej. sin código de estudiante) quedan en el historial de la lectura y
+  no se reintentan solas: tras corregir el mapeo, use «Reiniciar lectura» para volver a leerlas.
+
 ### 2.3 Mapeo para APIs con formato propio
 
 **Detección automática.** No hace falta escribir el mapeo a mano. En la pantalla «Lectura de API», el botón
@@ -192,12 +202,16 @@ X-API-Key: <api-key>
 El cuerpo usa los mismos campos del contrato mínimo (sección 2.2) de **una** partida, con dos diferencias:
 `estado` es obligatorio (`COMPLETADA` o `ABANDONADA`) y `partidaId`, si se envía, debe ser un UUID.
 
+Si el juego no envía `partidaId`, el prototipo deduce el identificador del estudiante y del instante de inicio:
+reenviar la misma partida tampoco la duplica, pero dos partidas del mismo estudiante que empiecen en el mismo
+instante se toman como una sola. Por eso se recomienda enviar siempre `partidaId`.
+
 ### 3.4 Respuestas
 
 | Código | Significado |
 |---|---|
 | `201` | Partida registrada. `estudianteSinAsignar` indica si el código no estaba inscrito. `advertencias` avisa de las variables nuevas agregadas al esquema. |
-| `200` | La partida (mismo `partidaId`) ya existía: reintento seguro. |
+| `200` | La partida (mismo `partidaId`) ya existía: reintento seguro, también si los envíos llegan a la vez. |
 | `400` | JSON inválido o campos obligatorios ausentes. |
 | `401` | API key ausente o inválida. |
 | `422` | Una variable **ya declarada** llegó con otro tipo (p. ej. `"puntaje": "alto"`). |

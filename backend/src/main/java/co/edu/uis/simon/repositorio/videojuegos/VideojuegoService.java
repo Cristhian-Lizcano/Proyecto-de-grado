@@ -67,7 +67,13 @@ public class VideojuegoService {
         validarEsquema(datos.esquemaVariables());
         Videojuego v = repositorio.findById(id)
                 .orElseThrow(() -> new RecursoNoEncontradoException("No existe el videojuego " + id));
+        if (datos.version() != null && datos.version() != v.getVersion()) {
+            // Lo habitual: mientras se editaba, llegaron partidas que agregaron variables al esquema.
+            throw new ReglaNegocioException(HttpStatus.CONFLICT, "El videojuego cambió mientras lo editaba (por "
+                    + "ejemplo, llegaron partidas con variables nuevas). Vuelva a abrirlo y repita los cambios");
+        }
         copiar(datos, v);
+        repositorio.flush(); // la respuesta lleva la versión ya incrementada
         auditoria.registrar("ACTUALIZAR_VIDEOJUEGO", "Videojuego", Map.of("videojuegoId", id, "nombre", v.getNombre()));
         return VideojuegoRespuesta.de(v);
     }
@@ -78,6 +84,7 @@ public class VideojuegoService {
                 .orElseThrow(() -> new RecursoNoEncontradoException("No existe el videojuego " + id));
         String apiKey = ApiKeys.generar();
         v.setApiKeyHash(ApiKeys.hash(apiKey));
+        repositorio.flush();
         auditoria.registrar("REGENERAR_API_KEY", "Videojuego", Map.of("videojuegoId", id));
         return new VideojuegoConApiKey(VideojuegoRespuesta.de(v), apiKey);
     }

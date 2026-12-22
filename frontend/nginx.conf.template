@@ -1,4 +1,5 @@
-# Plantilla de nginx. Al arrancar el contenedor se reemplaza ${PROXY_CONFIABLE} y queda en conf.d/default.conf.
+# Plantilla de nginx. Al arrancar el contenedor se reemplazan ${PROXY_CONFIABLE} y
+# ${NGINX_LOCAL_RESOLVERS} (el DNS del contenedor) y queda en conf.d/default.conf.
 
 # Dirección real del cliente. Por defecto nginx es el borde y usa la dirección de la conexión. Solo si hay un
 # proxy delante (TLS con Caddy, docker-compose.tls.yml) se confía en su cabecera X-Forwarded-For.
@@ -43,7 +44,11 @@ server {
         proxy_hide_header X-Frame-Options;
         proxy_hide_header Referrer-Policy;
         proxy_hide_header Content-Security-Policy;
-        proxy_pass http://backend:8080;
+        # La dirección del backend se consulta en cada petición (con caché de 10 s) en vez de fijarse al arrancar:
+        # si el contenedor del backend se recrea y cambia de dirección, nginx lo encuentra sin reiniciarse.
+        resolver ${NGINX_LOCAL_RESOLVERS} valid=10s ipv6=off;
+        set $backend http://backend:8080;
+        proxy_pass $backend;
         proxy_set_header Host $http_host;
         proxy_set_header X-Forwarded-Port $puerto_real;
         # Se sobrescriben (no se agregan) para que el cliente no pueda falsear su dirección.

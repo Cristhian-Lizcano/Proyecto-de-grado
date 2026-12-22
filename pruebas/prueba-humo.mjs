@@ -81,7 +81,9 @@ async function main() {
   comprobar('hay videojuegos registrados', r.estado === 200 && juegos.length >= 1, corto(r))
   r = await pedir('GET', '/api/fuentes-api', { token: admin })
   const fuentes = lista(r.json)
-  const idJuegoApi = fuentes[0]?.videojuegoId
+  // La fuente de demostración es la que lee el juego de ejemplo; puede haber otras creadas a mano.
+  const idJuegoApi = (fuentes.find((f) => f.activa !== false && /\/api\/v2\/sessions/.test(f.url ?? ''))
+    ?? fuentes.find((f) => f.activa !== false) ?? fuentes[0])?.videojuegoId
   // El videojuego de demostración es el que se identifica con la API key de demostración.
   r = await pedir('GET', '/api/v1/telemetria/ping', { apiKey: API_KEY })
   const juegoPush = juegos.find((j) => j.id === r.json?.videojuegoId)

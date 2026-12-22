@@ -3,6 +3,7 @@ package co.edu.uis.simon.repositorio.telemetria;
 import co.edu.uis.simon.repositorio.telemetria.TelemetriaDtos.*;
 import co.edu.uis.simon.repositorio.videojuegos.Videojuego;
 import co.edu.uis.simon.repositorio.videojuegos.VideojuegoRepository;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
@@ -32,7 +33,7 @@ public class TelemetriaService {
                 .map(e -> new PartidaEntrante.Evento(e.tipoEvento().trim(), e.ocurridoEl(), e.datosEvento()))
                 .toList();
         PartidaEntrante p = new PartidaEntrante(
-                d.partidaId() != null ? d.partidaId() : UUID.randomUUID(),
+                d.partidaId() != null ? d.partidaId() : idDeducido(vj.id(), d),
                 d.partidaId() != null ? d.partidaId().toString() : null,
                 d.codigoEstudiantil(), d.nombreEstudiante(), d.iniciadaEl(), d.finalizadaEl(), d.duracionSegundos(),
                 d.estado(), d.metricasResumen(), eventos);
@@ -42,5 +43,15 @@ public class TelemetriaService {
                     d.codigoEstudiantil(), r.eventos());
         }
         return new PartidaRegistrada(r.partidaId(), !r.nueva(), r.eventos(), r.sinAsignar(), r.advertencias());
+    }
+
+    /**
+     * Identificador para una partida enviada sin {@code partidaId}: se deduce del estudiante y del instante de
+     * inicio, de modo que reenviar la misma partida (un reintento por fallo de red) no la duplica.
+     */
+    static UUID idDeducido(Integer videojuegoId, RegistrarPartida d) {
+        String semilla = "videojuego:" + videojuegoId + ":sin-id:" + d.codigoEstudiantil().trim() + ":"
+                + d.iniciadaEl().toInstant();
+        return UUID.nameUUIDFromBytes(semilla.getBytes(StandardCharsets.UTF_8));
     }
 }

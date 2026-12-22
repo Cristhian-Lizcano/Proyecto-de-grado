@@ -19,6 +19,8 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -241,6 +243,21 @@ public class SincronizacionService {
     private record Ejecucion(Sincronizacion resumen, boolean avanzarCursor, OffsetDateTime cursor) {
     }
 
+    static final String INTERRUMPIDA = "La lectura se interrumpió porque el servidor se detuvo; la siguiente "
+            + "lectura retoma desde el mismo punto";
+
+    /**
+     * Al arrancar no puede haber lecturas en curso: las que quedaron así se cortaron al detenerse el servidor.
+     * Se cierran como fallidas para que no figuren «en curso» para siempre.
+     */
+    @EventListener(ApplicationReadyEvent.class)
+    public void cerrarInterrumpidas() {
+        Integer cerradas = tx.execute(s -> sincronizaciones.cerrarEnCurso(OffsetDateTime.now(), INTERRUMPIDA));
+        if (cerradas != null && cerradas > 0) {
+            log.warn("{} sincronización(es) que quedaron en curso se marcaron como fallidas", cerradas);
+        }
+    }
+
     private static final String CREDENCIAL_ILEGIBLE = "No se pudo descifrar la credencial guardada (¿cambió "
             + "APP_CLAVE_CIFRADO?): escríbala de nuevo en la configuración de la API";
 
@@ -297,19 +314,22 @@ public class SincronizacionService {
                 sinc.setEstado(Sincronizacion.Estado.EN_CURSO);
                 return sincronizaciones.save(sinc).getId();
             });
-            Ejecucion ejecucion = cfg.errorCredencial() != null ? fallida(cfg.errorCredencial()) : ejecutar(cfg);
-            Sincronizacion resultado = ejecucion.resumen();
-            SincronizacionRespuesta r = tx.execute(s -> {
-                Sincronizacion sinc = sincronizaciones.findById(sincId).orElseThrow();
-                copiar(resultado, sinc);
-                FuenteApi f = fuentes.findById(cfg.fuenteId()).orElseThrow();
-                f.setUltimaSincronizacionEl(OffsetDateTime.now());
-                if (resultado.getEstado() != Sincronizacion.Estado.FALLIDA && ejecucion.avanzarCursor()
-                        && !cfg.mapeo().conDefectos().parametroDesde().isBlank()) {
-                    f.setCursorDesde(ejecucion.cursor());
-                }
-                return respuesta(sinc);
-            });
+            Ejecucion ejecucion;
+            try {
+                ejecucion = cfg.errorCredencial() != null ? fallida(cfg.errorCredencial()) : ejecutar(cfg);
+            } catch (RuntimeException e) {
+                // Pase lo que pase, la lectura se cierra: nunca debe quedar «en curso».
+                log.error("Error inesperado al sincronizar el videojuego {}", videojuegoId, e);
+                ejecucion = fallida(ERROR_INESPERADO);
+            }
+            SincronizacionRespuesta r;
+            try {
+                r = cerrar(sincId, cfg, ejecucion);
+            } catch (RuntimeException e) {
+                log.error("No se pudo guardar el resultado de la sincronización {}", sincId, e);
+                r = cerrar(sincId, cfg, fallida("No se pudo guardar el resultado de la lectura (consulte el "
+                        + "registro del servidor)"));
+            }
             if (usuarioId != null) {
                 auditoria.registrarComo(usuarioId, "SINCRONIZAR_API", "FuenteApi", Map.of(
                         "videojuegoId", videojuegoId, "estado", r.estado().name(),
@@ -322,6 +342,30 @@ public class SincronizacionService {
             enCurso.remove(cfg.fuenteId());
         }
     }
+
+    /** Guarda el resultado de la lectura y, si corresponde, avanza la lectura incremental. */
+    private SincronizacionRespuesta cerrar(Long sincId, Configuracion cfg, Ejecucion ejecucion) {
+        Sincronizacion resultado = ejecucion.resumen();
+        return tx.execute(s -> {
+            Sincronizacion sinc = sincronizaciones.findById(sincId).orElseThrow();
+            copiar(resultado, sinc);
+            FuenteApi f = fuentes.findById(cfg.fuenteId()).orElseThrow();
+            f.setUltimaSincronizacionEl(OffsetDateTime.now());
+            // El cursor solo avanza (nunca retrocede ni se borra) y solo si la configuración sigue siendo la
+            // misma con la que se leyó: si alguien la cambió o reinició la lectura entretanto, manda ese cambio.
+            if (resultado.getEstado() != Sincronizacion.Estado.FALLIDA
+                    && ejecucion.avanzarCursor() && ejecucion.cursor() != null
+                    && !cfg.mapeo().conDefectos().parametroDesde().isBlank()
+                    && Objects.equals(f.getUrl(), cfg.url()) && Objects.equals(f.getCursorDesde(), cfg.cursor())
+                    && (f.getCursorDesde() == null || ejecucion.cursor().isAfter(f.getCursorDesde()))) {
+                f.setCursorDesde(ejecucion.cursor());
+            }
+            return respuesta(sinc);
+        });
+    }
+
+    private static final String ERROR_INESPERADO =
+            "Error inesperado al procesar la respuesta de la API (consulte el registro del servidor)";
 
     /** Lectura que no llegó a hacerse (p. ej. la credencial guardada no se puede descifrar). */
     private static Ejecucion fallida(String mensaje) {
@@ -339,6 +383,10 @@ public class SincronizacionService {
         DescubridorEsquema descubridor = new DescubridorEsquema();
         List<String> errores = new ArrayList<>();
         OffsetDateTime maxFecha = cfg.cursor();
+        OffsetDateTime anterior = null;
+        boolean ordenadas = true;     // las partidas llegaron de la más antigua a la más reciente
+        int pendientes = 0;           // partidas que no se guardaron por un fallo pasajero: hay que releerlas
+        boolean truncada = false;
         String fatal = null;
 
         String base = cfg.url();
@@ -368,15 +416,28 @@ public class SincronizacionService {
                         } else {
                             s.setPartidasExistentes(s.getPartidasExistentes() + 1);
                         }
-                        OffsetDateTime f = p.finalizadaEl() != null ? p.finalizadaEl() : p.iniciadaEl();
-                        if (maxFecha == null || f.isAfter(maxFecha)) maxFecha = f;
-                    } catch (RuntimeException e) {
+                    } catch (ReglaNegocioException e) {
+                        // Dato rechazado por una regla (p. ej. sin código de estudiante): releerla no lo arregla.
                         s.setPartidasConError(s.getPartidasConError() + 1);
                         agregar(errores, List.of("Partida " + p.idOrigen() + ": " + e.getMessage()));
+                    } catch (RuntimeException e) {
+                        // Fallo pasajero (p. ej. la base de datos): la partida debe volver a leerse.
+                        log.error("No se pudo guardar la partida {} del videojuego {}", p.idOrigen(), cfg.videojuegoId(), e);
+                        pendientes++;
+                        s.setPartidasConError(s.getPartidasConError() + 1);
+                        agregar(errores, List.of("Partida " + p.idOrigen() + ": no se pudo guardar por un error "
+                                + "interno; se intentará de nuevo en la próxima lectura"));
+                    }
+                    OffsetDateTime f = fechaDe(p);
+                    if (f != null) {
+                        if (anterior != null && f.isBefore(anterior)) ordenadas = false;
+                        anterior = f;
+                        if (maxFecha == null || f.isAfter(maxFecha)) maxFecha = f;
                     }
                 }
                 url = siguienteUrl(m, url, base, ++pagina, res);
             }
+            truncada = url != null;
         } catch (ErrorApi e) {
             fatal = e.getMessage();
         } catch (RuntimeException e) {
@@ -397,15 +458,34 @@ public class SincronizacionService {
         } else if (s.getPartidasConError() > 0) {
             s.setEstado(guardoAlgo ? Sincronizacion.Estado.PARCIAL : Sincronizacion.Estado.FALLIDA);
         } else {
-            s.setEstado(Sincronizacion.Estado.EXITOSA);
+            s.setEstado(truncada ? Sincronizacion.Estado.PARCIAL : Sincronizacion.Estado.EXITOSA);
         }
-        s.setMensaje(fatal != null ? fatal : String.format(
+
+        // La lectura incremental solo avanza cuando no deja partidas atrás:
+        //  - con un error fatal o partidas pendientes por un fallo pasajero, se retoma desde el mismo punto;
+        //  - si se alcanzó el límite por lectura, solo se puede continuar donde quedó cuando la API entrega las
+        //    partidas ordenadas por fecha (de lo contrario las no leídas podrían ser anteriores al nuevo punto).
+        boolean avanzar = fatal == null && pendientes == 0 && (!truncada || ordenadas);
+        String mensaje = fatal != null ? fatal : String.format(
                 "%d partida(s) leída(s): %d nueva(s), %d ya registrada(s), %d con error, %d de estudiantes sin asignar",
                 s.getPartidasLeidas(), s.getPartidasNuevas(), s.getPartidasExistentes(), s.getPartidasConError(),
-                s.getPartidasSinAsignar()));
+                s.getPartidasSinAsignar());
+        if (fatal == null && truncada) {
+            String limite = "Se alcanzó el límite por lectura (" + MAX_PARTIDAS + " partidas o " + MAX_PAGINAS + " páginas)";
+            mensaje += ". " + (m.parametroDesde().isBlank()
+                    ? limite + " y la API no admite pedir solo las partidas nuevas: las restantes no se leen"
+                    : ordenadas ? limite + ": la próxima lectura continúa donde quedó esta"
+                    : limite + " y la API no entrega las partidas ordenadas por fecha: las restantes no se pueden "
+                            + "leer hasta que la API las ordene de la más antigua a la más reciente");
+            agregar(errores, List.of(limite));
+        }
+        s.setMensaje(mensaje);
         s.setDetalles(new HashMap<>(Map.of("errores", errores)));
-        // Con un error fatal el cursor no se toca: la próxima lectura retoma desde el mismo punto.
-        return new Ejecucion(s, fatal == null, maxFecha);
+        return new Ejecucion(s, avanzar, maxFecha);
+    }
+
+    private static OffsetDateTime fechaDe(PartidaEntrante p) {
+        return p.finalizadaEl() != null ? p.finalizadaEl() : p.iniciadaEl();
     }
 
     private static String siguienteUrl(MapeoApi m, String actual, String base, int pagina, MapeadorPartidas.Resultado res) {

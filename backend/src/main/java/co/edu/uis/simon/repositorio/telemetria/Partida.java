@@ -9,18 +9,20 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
+import org.springframework.data.domain.Persistable;
 
 @Entity
 @Table(name = "partida")
 @Getter
 @Setter
 @NoArgsConstructor
-public class Partida {
+public class Partida implements Persistable<UUID> {
 
     /** Identificador asignado por el videojuego (o por el servidor si no lo envía); permite reintentos idempotentes. */
     @Id
@@ -67,6 +69,31 @@ public class Partida {
     @OneToMany(mappedBy = "partida", cascade = CascadeType.ALL, orphanRemoval = true)
     @OrderBy("ocurridoEl ASC, id ASC")
     private List<EventoTelemetria> eventos = new ArrayList<>();
+
+    /**
+     * Como el identificador lo asigna el videojuego, hay que decir explícitamente cuándo la partida es nueva. Así
+     * se guarda con un INSERT: si otra petición ya la registró, falla por duplicado (y se trata como reintento)
+     * en lugar de sobrescribir la existente.
+     */
+    @Transient
+    @Getter(AccessLevel.NONE)
+    @Setter(AccessLevel.NONE)
+    private boolean nueva;
+
+    public void marcarNueva() {
+        nueva = true;
+    }
+
+    @Override
+    public boolean isNew() {
+        return nueva;
+    }
+
+    @PostPersist
+    @PostLoad
+    void yaGuardada() {
+        nueva = false;
+    }
 
     public void agregarEvento(EventoTelemetria evento) {
         evento.setPartida(this);

@@ -43,6 +43,14 @@ public class Videojuego {
     @Column(name = "creado_el", nullable = false, updatable = false)
     private OffsetDateTime creadoEl;
 
+    /**
+     * Control de concurrencia optimista: si dos operaciones modifican el videojuego a la vez, la segunda falla en
+     * vez de sobrescribir a la primera (así no se pierden variables del esquema ni una API key recién generada).
+     */
+    @Version
+    @Column(nullable = false)
+    private long version;
+
     @PrePersist
     void alCrear() {
         if (creadoEl == null) {

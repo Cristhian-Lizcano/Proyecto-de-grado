@@ -25,16 +25,27 @@ public class AuditoriaService {
     private final RegistroAuditoriaRepository repositorio;
     private final UsuarioRepository usuarios;
 
-    /** Registra una acción realizada por el usuario autenticado. */
+    /**
+     * Registra una acción realizada por el usuario autenticado, dentro de la transacción de la operación: el
+     * registro existe si y solo si la operación se confirma (no quedan acciones auditadas que en realidad se
+     * revirtieron).
+     */
     @Transactional(propagation = Propagation.REQUIRED)
     public void registrar(String accion, String entidad, Map<String, ?> detalles) {
         UsuarioActual actual = UsuarioActual.obtener();
-        registrarComo(actual == null ? null : actual.id(), accion, entidad, detalles);
+        guardar(actual == null ? null : actual.id(), accion, entidad, detalles);
     }
 
-    /** Registra una acción en una transacción independiente (se conserva aunque la operación falle). */
+    /**
+     * Registra un hecho en una transacción independiente: se conserva aunque la operación que lo rodea falle.
+     * Es lo que se usa para los intentos de inicio de sesión y las lecturas de APIs.
+     */
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void registrarComo(Integer usuarioId, String accion, String entidad, Map<String, ?> detalles) {
+        guardar(usuarioId, accion, entidad, detalles);
+    }
+
+    private void guardar(Integer usuarioId, String accion, String entidad, Map<String, ?> detalles) {
         RegistroAuditoria r = new RegistroAuditoria();
         if (usuarioId != null) {
             r.setUsuario(usuarios.getReferenceById(usuarioId));

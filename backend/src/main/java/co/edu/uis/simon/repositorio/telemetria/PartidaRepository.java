@@ -7,6 +7,8 @@ import org.springframework.data.jpa.repository.Query;
 
 public interface PartidaRepository extends JpaRepository<Partida, UUID>, JpaSpecificationExecutor<Partida> {
 
+    java.util.Optional<Partida> findFirstByVideojuegoIdAndIdOrigen(Integer videojuegoId, String idOrigen);
+
     @Query("select count(e) from EventoTelemetria e where e.partida.id = :partidaId")
     long contarEventos(UUID partidaId);
 
